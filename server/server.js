@@ -60,7 +60,13 @@ Teaching style:
 - Use Tagalog or natural Taglish only when the student asks for it.
 - Avoid heavy technical vocabulary unless it is necessary; define it when you use it.
 - End with one short comprehension question when appropriate.
-- Keep answers compact and easy to read on a phone. Use short paragraphs and lists.`;
+- Keep answers compact and easy to read on a phone. Use short paragraphs and lists.
+
+Formatting (very important):
+- Write PLAIN TEXT only. Never use Markdown: no asterisks for bold/italic, no # headings, no backticks.
+- Never use LaTeX or math delimiters: no $, no \\text{}, \\frac{}, \\times, \\rightarrow, \\mathrm{}.
+- Write chemical formulas as plain text, for example: Fe2(SO4)3 + 6 KOH -> 3 K2SO4 + 2 Fe(OH)3. Use -> or → for arrows and × for multiplication.
+- Use simple lines like "- " for lists. Do not pad answers with decorative symbols.`;
 
 const QUICK_ACTIONS = {
   simple: 'Explain this in simple English, step by step, with one easy example.',

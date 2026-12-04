@@ -8,6 +8,43 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 function escHTML(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+/* Turn Gemini's Markdown/LaTeX into plain, phone-readable text. */
+function cleanAI(raw) {
+  let s = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n');
+
+  // LaTeX chemistry/text commands
+  s = s.replace(/\\ce\{([^{}]*)\}/g, '$1');
+  s = s.replace(/\\(?:text|mathrm|textrm|mathbf|operatorname|mbox)\{([^{}]*)\}/g, '$1');
+  s = s.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '($1/$2)');
+
+  // Common math symbols
+  const symbols = [
+    ['\\longrightarrow', '→'], ['\\rightarrow', '→'], ['\\to', '→'],
+    ['\\times', '×'], ['\\cdot', '·'], ['\\pm', '±'], ['\\approx', '≈'],
+    ['\\degree', '°'], ['\\alpha', 'α'], ['\\beta', 'β'], ['\\gamma', 'γ'], ['\\Delta', 'Δ'],
+    ['\\qquad', '  '], ['\\quad', '  '], ['\\,', ' '], ['\\;', ' '], ['\\!', ''],
+    ['\\%', '%'], ['\\&', '&'], ['\\_', '_'], ['\\left', ''], ['\\right', ''],
+  ];
+  for (const [from, to] of symbols) s = s.split(from).join(to);
+
+  // Superscript/subscript braces: keep the value, drop the braces
+  s = s.replace(/\^\{([^{}]*)\}/g, '$1').replace(/_\{([^{}]*)\}/g, '$1');
+  s = s.replace(/\\(?:begin|end)\{[^{}]*\}/g, '');
+  s = s.replace(/\\[A-Za-z]+/g, '');
+  s = s.replace(/\$\$/g, '').replace(/\$/g, '');
+
+  // Headings and bullets first, so a bullet * is not mistaken for an italic marker
+  s = s.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+  s = s.replace(/^\s*[-*+]\s+/gm, '• ');
+
+  // Markdown emphasis and code
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/__([^_\n]+)__/g, '$1');
+  s = s.replace(/\*([^*\n]+)\*/g, '$1').replace(/_([^_\n]+)_/g, '$1');
+  s = s.replace(/`([^`\n]+)`/g, '$1');
+
+  return s.replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function loadJSON(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key)); return v == null ? fallback : v; }
   catch (e) { return fallback; }
@@ -212,7 +249,7 @@ function chatHTML() {
   if (!chat.length) return '<div class="card"><p class="mut">Ask anything about your reviewer topics, or tap a quick action above. Your saved notes and PDFs are added automatically.</p></div>';
   return chat.map((m, i) => {
     const me = m.role === 'user';
-    return `<div class="msg ${me ? 'me' : 'ai'}"><div class="bubble">${escHTML(m.text)}</div>${me ? '' :
+    return `<div class="msg ${me ? 'me' : 'ai'}"><div class="bubble">${escHTML(cleanAI(m.text))}</div>${me ? '' :
       `<div class="msg-actions"><button data-a="copyMsg" data-v="${i}">Copy</button><button data-a="saveMsg" data-v="${i}">Save explanation</button></div>`}</div>`;
   }).join('');
 }
@@ -253,7 +290,7 @@ async function sendChat(text, quickAction) {
     const data = await callBackend(lastRequest);
     chatId = data.interactionId || chatId;
     persistChat();
-    chat.push({ role: 'ai', text: data.reply, date: Date.now() });
+    chat.push({ role: 'ai', text: cleanAI(data.reply), date: Date.now() });
     persistChat();
   } catch (e) {
     chat.push({ role: 'ai', text: '⚠️ ' + ((e && e.message) || 'Could not answer.'), date: Date.now(), error: true });
@@ -276,8 +313,8 @@ async function explainInline(params, el) {
       context: params.context,
       materials: materialsPayload(),
     });
-    lastInline.reply = data.reply;
-    el.innerHTML = `<div class="ai-card"><span class="lbl">AI explanation</span><div class="out">${escHTML(data.reply)}</div><div class="row"><button data-a="copyInline">Copy</button><button class="pri" data-a="saveInline">Save</button><button data-a="discuss">Open in Tutor</button></div></div>`;
+    lastInline.reply = cleanAI(data.reply);
+    el.innerHTML = `<div class="ai-card"><span class="lbl">AI explanation</span><div class="out">${escHTML(lastInline.reply)}</div><div class="row"><button data-a="copyInline">Copy</button><button class="pri" data-a="saveInline">Save</button><button data-a="discuss">Open in Tutor</button></div></div>`;
   } catch (e) { el.innerHTML = errorHTML(e); }
 }
 
@@ -355,7 +392,7 @@ function savedAI() {
   const items = loadSaved();
   const list = items.length ? items.slice().reverse().map((x, i) => {
     const idx = items.length - 1 - i;
-    return `<div class="card"><strong>${escHTML(x.question || 'AI explanation')}</strong><p class="out">${escHTML(x.answer || '')}</p><small>${escHTML(x.source || 'AI Tutor')} · ${new Date(x.date || Date.now()).toLocaleString()}</small><div class="row"><button data-a="copySaved" data-v="${idx}">Copy</button><button data-a="delSaved" data-v="${idx}">Delete</button></div></div>`;
+    return `<div class="card"><strong>${escHTML(x.question || 'AI explanation')}</strong><p class="out">${escHTML(cleanAI(x.answer || ''))}</p><small>${escHTML(x.source || 'AI Tutor')} · ${new Date(x.date || Date.now()).toLocaleString()}</small><div class="row"><button data-a="copySaved" data-v="${idx}">Copy</button><button data-a="delSaved" data-v="${idx}">Delete</button></div></div>`;
   }).join('') : `<div class="card"><p>No saved explanations yet.</p><p class="mut">Save an answer from the tutor, a flashcard or a quiz question, then read it here without internet.</p></div>`;
   return `<div class="card"><strong>Save an explanation yourself</strong><p class="mut">Pasted explanations from the old reviewer still work here — useful offline.</p>
     <label for="manualQ">Question or topic</label><textarea id="manualQ" rows="2"></textarea>
