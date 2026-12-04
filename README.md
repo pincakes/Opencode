@@ -176,9 +176,11 @@ The same code now runs in two modes:
 
 You need free accounts at GitHub, Render (<https://render.com>) and Neon (<https://neon.tech>) or Supabase.
 
-**1. Create the free database**
+**1. Use the Neon project already linked to this app**
 
-At Neon: sign in → **New Project** → copy the connection string from the dashboard (it looks like `postgresql://user:pass@ep-xxx.region.aws.neon.tech/neondb?sslmode=require`). Save it — you'll paste it into Render. The app creates its `reviewer_users` table automatically on first request.
+The Neon CLI created project **`reviewer`** (id `sweet-base-28855171`) in organization `org-crimson-fog-00452653`, region **AWS Asia Pacific (Singapore)**. `neon init` pulled the connection strings straight into this repo's `.env` — never paste them into chat or commit them. When configuring Render, copy the connection string from the Neon Console into Render's `DATABASE_URL` variable. The app creates its `reviewer_users` table automatically on the first request.
+
+Neon Console: <https://console.neon.tech/app/projects/sweet-base-28855171/>
 
 **2. Push the project to GitHub (from Termux)**
 

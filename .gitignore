@@ -10,3 +10,4 @@ server/data/
 
 # Original source kept for reference; not needed in version control
 backup/
+.neon
