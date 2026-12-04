@@ -1,0 +1,21 @@
+{
+  "name": "gemini-exam-reviewer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline-first exam reviewer with a built-in Gemini AI tutor",
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.js",
+    "check": "node --check server/server.js && node --check server/auth.js && node --check public/app.js && node --check public/login.js && node --check public/sw.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@google/genai": "^3.7.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "multer": "^2.5.0",
+    "pg": "^8.23.1"
+  }
+}

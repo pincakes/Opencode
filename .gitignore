@@ -1,0 +1,12 @@
+# Never commit your real API key
+.env
+
+node_modules/
+npm-debug.log*
+.DS_Store
+
+# User accounts and password hashes (never commit)
+server/data/
+
+# Original source kept for reference; not needed in version control
+backup/
