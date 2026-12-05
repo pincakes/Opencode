@@ -19,6 +19,24 @@ function cleanText(raw) {
   return s.replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
 }
 function norm(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+function isCorrect(q, given) {
+  const n = norm(given);
+  if (!n) return false;
+  const a = norm(q.answer);
+  if (n === a) return true;
+  if (q.type === 'true_false') {
+    if (a.startsWith('t') && n === 'true') return true;
+    if (a.startsWith('f') && n === 'false') return true;
+  }
+  const options = Array.isArray(q.options_json) ? q.options_json : [];
+  if (options.length) {
+    const exact = options.find((o) => norm(o) === a);
+    if (exact && norm(exact) === n) return true;
+    const contains = options.find((o) => a && norm(o).includes(a));
+    if (contains && norm(contains) === n) return true;
+  }
+  return false;
+}
 function str(v, max = 4000) { return cleanText(typeof v === 'string' ? v.slice(0, max) : ''); }
 function arr(v, max = 30) { return Array.isArray(v) ? v.slice(0, max).map((x) => str(x, 600)).filter(Boolean) : []; }
 function parseJSON(text) {
@@ -218,6 +236,15 @@ export function registerApi(app, opts) {
     await store.removeWhere('rv_questions', owner, 'quiz_id', id);
     res.json({ ok: true });
   });
+  app.post('/api/quizzes/:id/check', requireAuth, async (req, res) => {
+    const owner = ownerOf(req), quiz = await store.get('rv_quizzes', req.params.id, owner);
+    if (!quiz) return fail(res, 404, 'NOT_FOUND', 'Quiz not found.');
+    const q = (await store.list('rv_questions', owner)).find((x) => x.id === String(req.body?.questionId || '') && x.quiz_id === quiz.id);
+    if (!q) return fail(res, 404, 'NOT_FOUND', 'Question not found.');
+    const given = str(req.body?.value, 1000);
+    res.json({ correct: isCorrect(q, given), answer: q.answer, explanation: q.explanation, options: q.options_json });
+  });
+
   app.post('/api/quizzes/:id/attempts', requireAuth, async (req, res) => {
     const owner = ownerOf(req), quiz = await store.get('rv_quizzes', req.params.id, owner);
     if (!quiz) return fail(res, 404, 'NOT_FOUND', 'Quiz not found.');
@@ -228,7 +255,7 @@ export function registerApi(app, opts) {
     const attempt = await store.insert('rv_attempts', { id: uid(), owner_key: owner, quiz_id: quiz.id, subject_id: quiz.subject_id, score: 0, total: questions.length, correct: 0, seconds: Math.max(0, Math.min(86400, Number(req.body?.seconds) || 0)), created: now });
     for (const q of questions) {
       const given = str(answers.find((a) => a && a.questionId === q.id)?.value, 1000);
-      const ok = norm(given) === norm(q.answer) || (q.type === 'true_false' && norm(given) === (norm(q.answer).startsWith('t') ? 'true' : 'false'));
+      const ok = isCorrect(q, given);
       if (ok) correct++;
       await store.insert('rv_answers', { id: uid(), owner_key: owner, attempt_id: attempt.id, question_id: q.id, given, correct: ok ? 1 : 0, created: now });
     }
@@ -367,7 +394,10 @@ export function registerApi(app, opts) {
           seen.add(key);
           const type = types.includes(q.type) ? q.type : (types[0] || 'multiple_choice');
           const options = arr(q.options, 6);
-          await store.insert('rv_questions', { id: uid(), owner_key: owner, quiz_id: quiz.id, type, question, options_json: options, answer, explanation: str(q.explanation, 2000), position: saved });
+          // Store the exact option text as the answer so scoring matches what the student sees.
+          const exact = options.find((o) => norm(o) === norm(answer));
+          const finalAnswer = exact || answer;
+          await store.insert('rv_questions', { id: uid(), owner_key: owner, quiz_id: quiz.id, type, question, options_json: options, answer: finalAnswer, explanation: str(q.explanation, 2000), position: saved });
           saved++;
         }
         await store.update('rv_quizzes', quiz.id, owner, { question_count: saved });

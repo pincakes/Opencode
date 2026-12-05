@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server/server.js",
-    "check": "node --check server/server.js && node --check server/auth.js && node --check public/app.js && node --check public/login.js && node --check public/sw.js"
+    "check": "node --check server/server.js && node --check server/auth.js && node --check server/api.js && node --check server/store.js && node --check public/app.js && node --check public/login.js && node --check public/dashboard.js && node --check public/sw.js"
   },
   "engines": {
     "node": ">=18"

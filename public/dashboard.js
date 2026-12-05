@@ -35,7 +35,7 @@ function icon(name, size = 20) {
 }
 
 const NAV = [
-  { group: 'MAIN', items: [['dashboard', 'Dashboard', 'dashboard'], ['subjects', 'My Subjects', 'subjects'], ['reviewer', 'AI Reviewer', 'reviewer'], ['flashcards', 'Flashcards', 'cards'], ['quiz', 'Quizzes', 'quiz'], ['history', 'Study History', 'history']] },
+  { group: 'MAIN', items: [['dashboard', 'Dashboard', 'dashboard'], ['subjects', 'My Subjects', 'subjects'], ['reviewer', 'AI Reviewer', 'reviewer'], ['assistant', 'AI Tutor', 'spark'], ['flashcards', 'Flashcards', 'cards'], ['quiz', 'Quizzes', 'quiz'], ['history', 'Study History', 'history']] },
   { group: 'PERSONAL', items: [['bookmarks', 'Bookmarks', 'bookmark'], ['mistakes', 'Mistakes to Review', 'mistakes'], ['progress', 'Progress & Statistics', 'progress']] },
   { group: 'ACCOUNT', items: [['settings', 'Settings', 'settings'], ['profile', 'Profile', 'profile'], ['logout', 'Log Out', 'logout']] },
 ];
@@ -58,6 +58,10 @@ let toastTimer;
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2600);
+}
+async function copyText(text) {
+  try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } } catch (e) {}
+  try { const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok; } catch (e) { return false; }
 }
 function setContent(html) { $('#content').innerHTML = html; window.scrollTo({ top: 0, behavior: 'instant' }); }
 function loading(cards = 4) { setContent(`<div class="grid g4 skeleton-grid">${Array.from({ length: cards }, () => '<div class="skel"></div>').join('')}</div>`); }
@@ -102,6 +106,19 @@ function openModal(title, body, footer = '', wide = false) {
   $('#modalRoot').innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true"><div class="card-head"><h2>${esc(title)}</h2><button class="btn sm icon-only" data-act="close-modal" aria-label="Close">${icon('close', 16)}</button></div>${body}${footer}</div>`;
 }
 function closeModal() { $('#modalRoot').hidden = true; $('#modalRoot').innerHTML = ''; }
+async function showAIPanel(title, message, subjectId) {
+  openModal(title, '<div id="aiBody"><div class="skel" style="height:110px"></div><p class="muted" style="margin-top:10px">Gemini is preparing an explanation…</p></div>',
+    '<div class="row end" style="margin-top:14px"><button class="btn" data-act="close-modal">Close</button><button class="btn pri" data-act="copy-ai">Copy</button></div>');
+  try {
+    const r = await post('/api/assistant/chat', { message, subjectId: subjectId || ui.subject, pdfIds: ui.pdfSelection });
+    window.__aiReply = r.reply;
+    const body = $('#aiBody');
+    if (body) body.innerHTML = `<div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(r.reply)}</div>`;
+  } catch (err) {
+    const body = $('#aiBody');
+    if (body) body.innerHTML = `<p style="color:var(--bad)">${esc(err.message)}</p>`;
+  }
+}
 function confirmModal(title, text, onYes) {
   window.__confirm = onYes;
   openModal(title, `<p class="muted">${esc(text)}</p>`, `<div class="row end" style="margin-top:18px"><button class="btn" data-act="close-modal">Cancel</button><button class="btn danger" data-act="confirm-yes">Confirm</button></div>`);
@@ -245,7 +262,7 @@ async function viewFlashcards() {
   const { cards } = await api('/api/cards' + (ui.subject ? '?subjectId=' + encodeURIComponent(ui.subject) : ''));
   setContent(`<div class="section-head"><div><h2>Flashcards</h2><p>Flip, review and track what you know.</p></div><div class="row"><button class="btn" data-act="generate-cards">${icon('spark', 17)} Generate with AI</button><button class="btn pri" data-act="new-card">${icon('plus', 17)} Add card</button></div></div>
   ${subjectSelect('cardSubject', true)}
-  ${cards.length ? `<div class="grid g3">${cards.map((c) => `<div class="card"><div class="card-head"><span class="chip ${c.known ? 'on' : ''}">${c.known ? 'Known' : 'Needs review'}</span><div class="row"><button class="btn sm icon-only" data-act="edit-card" data-id="${esc(c.id)}">${icon('edit', 15)}</button><button class="btn sm icon-only danger" data-act="delete-card" data-id="${esc(c.id)}">${icon('trash', 15)}</button></div></div><strong>${esc(c.front)}</strong><p class="muted" style="margin-top:8px">${esc(c.back)}</p>${c.explanation ? `<p class="muted" style="margin-top:6px">${esc(c.explanation)}</p>` : ''}<div class="row" style="margin-top:12px"><button class="btn sm" data-act="toggle-known" data-id="${esc(c.id)}" data-known="${c.known ? 0 : 1}">${c.known ? 'Mark review' : 'Mark known'}</button></div></div>`).join('')}</div>` : empty('cards', 'No flashcards here', 'Generate some from a PDF or add one manually.')}
+  ${cards.length ? `<div class="grid g3">${cards.map((c) => `<div class="card"><div class="card-head"><span class="chip ${c.known ? 'on' : ''}">${c.known ? 'Known' : 'Needs review'}</span><div class="row"><button class="btn sm icon-only" data-act="edit-card" data-id="${esc(c.id)}">${icon('edit', 15)}</button><button class="btn sm icon-only danger" data-act="delete-card" data-id="${esc(c.id)}">${icon('trash', 15)}</button></div></div><strong>${esc(c.front)}</strong><p class="muted" style="margin-top:8px">${esc(c.back)}</p>${c.explanation ? `<p class="muted" style="margin-top:6px">${esc(c.explanation)}</p>` : ''}<div class="row" style="margin-top:12px"><button class="btn sm" data-act="explain-card" data-id="${esc(c.id)}">${icon('spark', 15)} Explain with AI</button><button class="btn sm" data-act="toggle-known" data-id="${esc(c.id)}" data-known="${c.known ? 0 : 1}">${c.known ? 'Mark review' : 'Mark known'}</button></div></div>`).join('')}</div>` : empty('cards', 'No flashcards here', 'Generate some from a PDF or add one manually.')}
   ${cards.length ? `<div class="row" style="margin-top:18px"><button class="btn pri" data-act="study-cards">Study this deck</button></div>` : ''}`);
 }
 let cardSession = null;
@@ -259,7 +276,7 @@ function drawCard() {
   const s = cardSession, c = s.cards[s.i];
   setContent(`<div class="section-head"><div><h2>Study flashcards</h2><p>Card ${s.i + 1} of ${s.cards.length}</p></div><button class="btn" data-act="go" data-route="flashcards">Back</button></div>
   <div class="card deck-card ${s.flipped ? 'flipped' : ''}" data-act="flip-card"><div class="flip-inner"><div class="face"><span class="label">Question</span><div class="big">${esc(c.front)}</div><small>Tap to reveal</small></div><div class="face back"><span class="label">Answer</span><div class="big">${esc(c.back)}</div>${c.explanation ? `<p>${esc(c.explanation)}</p>` : ''}</div></div></div>
-  <div class="row" style="margin-top:18px"><button class="btn" data-act="prev-card">Previous</button><button class="btn" data-act="shuffle-cards">Shuffle</button><div class="spacer"></div><button class="btn" data-act="card-known" data-known="0">Needs review</button><button class="btn pri" data-act="card-known" data-known="1">Known</button><button class="btn" data-act="next-card">Next</button></div>`);
+  <div class="row" style="margin-top:18px"><button class="btn" data-act="prev-card">Previous</button><button class="btn" data-act="shuffle-cards">Shuffle</button><button class="btn" data-act="explain-card" data-id="${esc(c.id)}">${icon('spark', 16)} Explain with AI</button><div class="spacer"></div><button class="btn" data-act="card-known" data-known="0">Needs review</button><button class="btn pri" data-act="card-known" data-known="1">Known</button><button class="btn" data-act="next-card">Next</button></div>`);
 }
 function cardForm(c = {}) {
   return `<form data-form="card" data-id="${esc(c.id || '')}">${subjectSelect('cardFormSubject')}
@@ -281,7 +298,7 @@ async function viewTakeQuiz() {
   const id = location.hash.split('/')[2];
   const data = await api('/api/quizzes/' + id);
   const questions = shuffle(data.questions);
-  quizSession = { id, questions, i: 0, answers: {}, start: Date.now(), checked: false };
+  quizSession = { id, questions, i: 0, answers: {}, checked: {}, start: Date.now() };
   drawQuestion();
 }
 function drawQuestion() {
@@ -403,11 +420,37 @@ document.addEventListener('click', async (e) => {
       case 'pick': quizSession.answers[quizSession.questions[quizSession.i].id] = el.dataset.value; drawQuestion(); break;
       case 'submit-answer': {
         const q = quizSession.questions[quizSession.i];
-        if (!quizSession.answers[q.id]) { const v = $('#textAnswer')?.value; if (v) quizSession.answers[q.id] = v; }
+        const typed = $('#textAnswer')?.value;
+        if (typed) quizSession.answers[q.id] = typed;
+        const given = quizSession.answers[q.id] || '';
+        if (!given) { toast('Choose an answer first.'); break; }
         const fb = $('#feedback');
-        fb.innerHTML = `<p style="margin-top:12px;color:${norm(quizSession.answers[q.id]) === norm(q.answer) ? 'var(--ok)' : 'var(--bad)'}">${norm(quizSession.answers[q.id]) === norm(q.answer) ? 'Correct!' : 'Incorrect. Correct answer: ' + esc(q.answer)}</p><p class="muted">${esc(q.explanation || '')}</p><button class="btn pri" data-act="next-question" style="margin-top:10px">${quizSession.i + 1 < quizSession.questions.length ? 'Next question' : 'Finish quiz'}</button>`;
+        fb.innerHTML = '<p class="muted" style="margin-top:12px">Checking your answer…</p>';
+        try {
+          const checked = await post('/api/quizzes/' + quizSession.id + '/check', { questionId: q.id, value: given });
+          quizSession.checked[q.id] = checked;
+          fb.innerHTML = `<p style="margin-top:12px;color:${checked.correct ? 'var(--ok)' : 'var(--bad)'}">${checked.correct ? 'Correct!' : 'Not quite. Correct answer: ' + esc(checked.answer)}</p>
+            ${checked.explanation ? `<p class="muted" style="margin-top:6px">${esc(checked.explanation)}</p>` : ''}
+            <div class="row" style="margin-top:10px"><button class="btn" data-act="explain-quiz" data-id="${esc(q.id)}">${icon('spark', 15)} Explain with AI</button><button class="btn pri" data-act="next-question">${quizSession.i + 1 < quizSession.questions.length ? 'Next question' : 'Finish quiz'}</button></div>`;
+        } catch (err) { fb.innerHTML = `<p style="color:var(--bad);margin-top:12px">${esc(err.message)}</p>`; }
         break;
       }
+      case 'explain-quiz': {
+        const q = quizSession.questions.find((x) => x.id === id);
+        const checked = quizSession.checked[id] || {};
+        const msg = `Explain this quiz question using my study materials.\nQuestion: ${q?.question || ''}\nCorrect answer: ${checked.answer || ''}\nMy answer: ${quizSession.answers[id] || ''}\nReviewer explanation: ${checked.explanation || ''}\nWhy is the correct answer right and why are the other choices wrong?`;
+        await showAIPanel('Explain with AI', msg);
+        break;
+      }
+      case 'explain-card': {
+        const { cards } = await api('/api/cards');
+        const c = cards.find((x) => x.id === id);
+        if (!c) break;
+        const msg = `Explain this flashcard using my study materials.\nQuestion: ${c.front}\nCorrect answer: ${c.back}\nReviewer explanation: ${c.explanation || ''}\nUse simple English, step by step, with one example.`;
+        await showAIPanel('Explain with AI', msg, c.subject_id);
+        break;
+      }
+      case 'copy-ai': { const ok = await copyText(window.__aiReply || ''); toast(ok ? 'Explanation copied.' : 'Could not copy.'); break; }
       case 'next-question': {
         if (quizSession.i + 1 < quizSession.questions.length) { quizSession.i++; drawQuestion(); }
         else { const r = await post('/api/quizzes/' + quizSession.id + '/attempts', { answers: Object.entries(quizSession.answers).map(([questionId, value]) => ({ questionId, value })), seconds: Math.round((Date.now() - quizSession.start) / 1000) }); location.hash = '#/quizResult/' + r.attempt.id; }
