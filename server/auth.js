@@ -84,6 +84,20 @@ function verifyPassword(password, stored) {
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
+async function updatePasswordHash(username, passwordHash) {
+  const key = username.toLowerCase();
+  if (pool) {
+    await ensureTable();
+    await pool.query('UPDATE reviewer_users SET password_hash=$1 WHERE username_key=$2', [passwordHash, key]);
+    return;
+  }
+  const users = loadUsers();
+  const user = users.find((u) => u.username.toLowerCase() === key);
+  if (!user) throw new Error('User not found');
+  user.passwordHash = passwordHash;
+  saveUsers(users);
+}
+
 /* -------------------------------------------------------------- sessions */
 
 function parseCookie(header, name) {
@@ -179,6 +193,21 @@ export function registerAuthRoutes(app, rateLimit) {
     } catch (e) {
       console.error('[reviewer] Login failed:', e.message);
       return res.status(503).json({ error: { code: 'DB_ERROR', message: 'Accounts are temporarily unavailable. Try again shortly.' } });
+    }
+  });
+
+  app.post('/api/auth/password', requireAuth, async (req, res) => {
+    const current = typeof req.body?.current === 'string' ? req.body.current : '';
+    const next = typeof req.body?.next === 'string' ? req.body.next : '';
+    if (next.length < 8 || next.length > 200) return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'New password must be at least 8 characters.' } });
+    try {
+      const user = await findUser(req.user);
+      if (!user || !verifyPassword(current, user.passwordHash)) return res.status(401).json({ error: { code: 'BAD_CREDENTIALS', message: 'Current password is incorrect.' } });
+      await updatePasswordHash(req.user, hashPassword(next));
+      res.json({ ok: true });
+    } catch (e) {
+      console.error('[reviewer] Password change failed:', e.message);
+      res.status(503).json({ error: { code: 'DB_ERROR', message: 'Could not change the password right now.' } });
     }
   });
 

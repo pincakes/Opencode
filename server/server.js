@@ -14,6 +14,8 @@ import { GoogleGenAI } from '@google/genai';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireAuth, registerAuthRoutes } from './auth.js';
+import { registerApi } from './api.js';
+import * as store from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -90,6 +92,7 @@ function isPlainObject(value) {
 function cleanString(value, max = 2000) {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
 function formatContext(ctx) {
   const lines = ['=== Reviewer context (authoritative) ==='];
@@ -277,6 +280,9 @@ app.get('/api/health', (req, res) => {
 // Sign in / create account. Public; everything below requires a session.
 registerAuthRoutes(app, rateLimit);
 
+// New dashboard API (subjects, AI generation, cards, quizzes, progress).
+registerApi(app, { ai, MODEL, fail, cleanString, mapGeminiError, rateLimit, requireAuth });
+
 app.post('/api/chat', rateLimit, requireAuth, async (req, res) => {
   const parsed = validateChat(req.body);
   if (parsed.error) return fail(res, 400, 'INVALID_REQUEST', parsed.error);
@@ -353,12 +359,23 @@ async function nextPdf(req, res) {
       console.error('[reviewer] PDF processing ended in state:', file.state);
       return fail(res, 502, 'PDF_PROCESSING_FAILED', 'Gemini could not finish reading that PDF. Try a different file.');
     }
+    // Save the upload under the signed-in user so the new AI Reviewer can reuse it.
+    let savedPdf = null;
+    const subjectId = cleanString(req.body?.subjectId, 80);
+    if (subjectId && (await store.get('rv_subjects', subjectId, String(req.user).toLowerCase()))) {
+      savedPdf = await store.insert('rv_pdfs', {
+        id: uid(), owner_key: String(req.user).toLowerCase(), subject_id: subjectId,
+        name: displayName, uri: file.uri, file_name: displayName, size_bytes: req.file.size, created: Date.now(),
+      });
+      await store.activity(String(req.user).toLowerCase(), 'pdf', `Uploaded ${displayName}`);
+    }
     return res.json({
       name: file.name,
       uri: file.uri,
       mimeType: 'application/pdf',
       displayName,
       sizeBytes: req.file.size,
+      pdfId: savedPdf?.id || null,
     });
   } catch (err) {
     const mapped = mapGeminiError(err);
@@ -377,8 +394,10 @@ app.get('/sw.js', (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'sw.js'));
 });
 app.get('/login', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'login.html')));
+app.get(['/', '/dashboard', '/dashboard.html'], (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'dashboard.html')));
+app.get(['/classic', '/classic.html'], (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'reviewer.html')));
 
-app.use(express.static(PUBLIC_DIR, { index: 'reviewer.html', etag: false, lastModified: false, maxAge: 0 }));
+app.use(express.static(PUBLIC_DIR, { index: false, etag: false, lastModified: false, maxAge: 0 }));
 
 app.use((req, res) => {
   if (req.path.startsWith('/api/')) return fail(res, 404, 'NOT_FOUND', 'Unknown API endpoint.');

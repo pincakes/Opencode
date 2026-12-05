@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Study Space · AI Reviewer</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+    <div class="brand">
+      <span class="brand-mark">SR</span>
+      <div><strong>Study Space</strong><small>AI-powered reviewer</small></div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-foot">
+      <a class="nav-link subtle" href="/classic" data-nav-classic>Classic reviewer</a>
+      <div class="sidebar-note">Your materials stay private to your account.</div>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" aria-hidden="true"></div>
+
+  <div class="main-wrap">
+    <header class="topbar">
+      <button class="icon menu-btn" id="menuBtn" aria-label="Open navigation">☰</button>
+      <div class="page-head"><h1 id="pageTitle">Dashboard</h1><p id="pageSub"></p></div>
+      <div class="top-actions">
+        <span class="net" id="netStatus"><span class="dot"></span><span>Connecting…</span></span>
+        <button class="icon" id="notifyBtn" aria-label="Notifications">🔔<span class="badge" id="notifyDot" hidden></span></button>
+        <button class="icon" id="themeBtn" aria-label="Toggle theme">◐</button>
+        <div class="profile-wrap">
+          <button class="avatar" id="profileBtn" aria-label="Account menu">?</button>
+          <div class="dropdown" id="profileDrop" hidden>
+            <div class="dropdown-head"><strong id="dropName"></strong><small id="dropUser"></small></div>
+            <button data-act="go" data-route="profile">Profile</button>
+            <button data-act="go" data-route="settings">Settings</button>
+            <button data-act="logout">Log out</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="content" id="content" aria-live="polite">
+      <div class="skeleton-grid"><div class="skel"></div><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="modal-root" id="modalRoot" hidden></div>
+
+<script src="dashboard.js"></script>
+<script>
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(function(){});
+</script>
+</body>
+</html>

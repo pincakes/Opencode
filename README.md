@@ -1,13 +1,16 @@
 # Exam Reviewer + built-in Gemini AI Tutor
 
-An offline-first exam reviewer for Android/Termux with a real Gemini tutor embedded in the app. Your original flashcards, quizzes, answers, progress and visual design are preserved; the old "copy the prompt into Gemini" flow is replaced by direct API calls through a small Node.js backend.
+An installable, offline-capable study platform for Android/Termux with a real Gemini tutor built in. The new dashboard at `/` adds subject management, AI reviewer/flashcard/quiz generation, quiz scoring, bookmarks, statistics and settings — all saved per user. The original single-page reviewer remains available at `/classic` with all its questions, progress and visual design preserved. The API key stays on the server.
 
 ## What is in the project
 
 ```
 reviewer/
 ├── public/
-│   ├── reviewer.html   # app shell (the original data was moved out, unchanged)
+│   ├── dashboard.html  # new dashboard shell (sidebar, topbar, drawer)
+│   ├── dashboard.css   # modern SaaS design, light/dark, responsive drawer
+│   ├── dashboard.js    # SPA: subjects, AI generation, cards, quizzes, stats
+│   ├── reviewer.html   # classic single-page reviewer (preserved)
 │   ├── login.html      # sign in / create account page
 │   ├── login.js        # login form logic
 │   ├── manifest.webmanifest + sw.js + icons/   # installable offline app
@@ -17,7 +20,9 @@ reviewer/
 ├── server/
 │   ├── server.js       # Express API using the official @google/genai SDK
 │   ├── auth.js         # hashed passwords, signed sessions, invite codes
-│   └── data/           # created on first signup: users.json (gitignored)
+│   ├── store.js        # per-user subjects, PDFs, reviewers, cards, quizzes, attempts
+│   ├── api.js          # dashboard CRUD, Gemini generation jobs, stats, assistant
+│   └── data/           # local fallback accounts + study data (gitignored)
 ├── backup/
 │   └── reviewer.original.html   # untouched backup of your original file
 ├── .env                # your API key (never commit this)
@@ -50,6 +55,23 @@ Your original file also remains at `~/reviewer.html` and `~/reviewer.html.backup
 - **Installable app**: web manifest + icons + service worker — "Add to Home screen" gives a full-screen app with an offline shell
 - **Accounts**: signup/login with invite code, scrypt-hashed passwords, signed HttpOnly session cookies, rate-limited login; all AI and PDF endpoints require a session
 - **Security**: key only on the server, env validation, request validation, 512 KB JSON limit, 20 MB PDF limit, 25 requests/minute per device, generic error messages (no server stacks or key leakage)
+
+## New study platform (`/`)
+
+After login you land on the dashboard. Navigation is through the sidebar (a slide-out drawer on phones):
+
+- **Dashboard** — real totals, quick actions, continue studying, recent PDFs, activity and quiz results
+- **My Subjects** — create, rename, recolour, re-icon, search and delete subjects; deletion shows what will be removed and requires confirmation
+- **AI Reviewer** — upload a PDF, choose Complete / Quick / Detailed / Practice, set question count and difficulty, then watch real generation progress; results are saved under the subject
+- **Flashcards** — generate with Gemini or add manually; flip, shuffle, mark known/needs review, edit and delete
+- **Quizzes** — generate multiple-choice / true-false / identification / enumeration questions; one-at-a-time taking, explanations, timed results, mistakes and retakes
+- **Study History**, **Bookmarks**, **Mistakes to Review**, **Progress & Statistics** — all computed from saved data
+- **AI Study Assistant** — asks Gemini using the selected subject, its reviewers and uploaded PDFs
+- **Settings / Profile** — display name, theme, password change, logout
+
+Every row in the database is scoped to the signed-in user. The first login seeds the original 388 built-in items into 6 subjects; existing classic progress in `localStorage` is untouched. `/classic` remains the original reviewer.
+
+Old direct URL mapping: `/` and `/dashboard` → new app, `/classic` → original reviewer, `/login` → sign-in.
 
 ## Setup in Termux (exact commands)
 
