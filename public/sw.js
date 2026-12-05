@@ -1,5 +1,5 @@
 /* Offline app shell for the installable reviewer. API calls are never cached. */
-const CACHE = 'rv-app-v3';
+const CACHE = 'rv-app-v4';
 const ASSETS = [
   '/', '/login', '/styles.css', '/app.js', '/data.js', '/login.js',
   '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png',

@@ -33,7 +33,9 @@ Your original file also remains at `~/reviewer.html` and `~/reviewer.html.backup
 
 **Preserved from your original reviewer**
 
-- All 5 subjects: Cell biology, Basic chemistry, Chemistry proficiency, Verbal reasoning, Abstract reasoning
+- Subjects: Cell biology, Basic chemistry, Chemistry proficiency, Verbal reasoning, Abstract reasoning, and **Mathematics** added from your uploaded PLM solution-set PDFs
+- 388 total items; new items were generated from the uploaded PDFs, deduplicated, and appended — all original questions and answers remain unchanged
+- Picture-based abstract puzzles stay in your PDF; text-only abstract items were added where the PDF supported them
 - All flashcards and multiple-choice questions, answers and explanations — byte-for-byte identical (`public/data.js`)
 - Shuffled decks, "Only missed cards", quiz scoring, known/missed progress (`localStorage` key `rv1`)
 - Same clean, mobile-first layout and light/dark colours
