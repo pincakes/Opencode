@@ -13,6 +13,7 @@ const ICONS = {
   quiz: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z',
   history: 'M13 3a9 9 0 1 0 9 9h-2a7 7 0 1 1-7-7V3zm-1 5v5l4 2 .5-1.5-3.5-2V8z',
   bookmark: 'M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2z',
+  chat: 'M4 4h16v12H8l-4 4z',
   mistakes: 'M12 2 1 21h22L12 2zm1 15h-2v-2h2v2zm0-4h-2V9h2v4z',
   progress: 'M5 9h3v11H5zm6-5h3v16h-3zm6 8h3v8h-3z',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm9-3a9 9 0 0 0-.2-2l2-1.5-2-3.5-2.4 1a9 9 0 0 0-1.7-1L16.5 3h-4l-.4 2.5a9 9 0 0 0-1.7 1l-2.4-1-2 3.5L8 10a9 9 0 0 0 0 4l-2 1.5 2 3.5 2.4-1a9 9 0 0 0 1.7 1l.4 2.5h4l.4-2.5a9 9 0 0 0 1.7-1l2.4 1 2-3.5-2-1.5a9 9 0 0 0 .2-2z',
@@ -35,13 +36,14 @@ function icon(name, size = 20) {
 }
 
 const NAV = [
-  { group: 'MAIN', items: [['dashboard', 'Dashboard', 'dashboard'], ['subjects', 'My Subjects', 'subjects'], ['reviewer', 'AI Reviewer', 'reviewer'], ['assistant', 'AI Tutor', 'spark'], ['flashcards', 'Flashcards', 'cards'], ['quiz', 'Quizzes', 'quiz'], ['history', 'Study History', 'history']] },
-  { group: 'PERSONAL', items: [['bookmarks', 'Bookmarks', 'bookmark'], ['mistakes', 'Mistakes to Review', 'mistakes'], ['progress', 'Progress & Statistics', 'progress']] },
-  { group: 'ACCOUNT', items: [['settings', 'Settings', 'settings'], ['profile', 'Profile', 'profile'], ['logout', 'Log Out', 'logout']] },
+  { group: 'MAIN', items: [['dashboard', 'Dashboard', 'dashboard'], ['subjects', 'My Subjects', 'subjects'], ['reviewer', 'AI Reviewer', 'reviewer'], ['mock', 'Mock Exams', 'file'], ['history', 'Study History', 'history']] },
+  { group: 'COMMUNITY', items: [['messages', 'Messages', 'chat']] },
+  { group: 'ACCOUNT', items: [['profile', 'Profile', 'profile'], ['settings', 'Settings', 'settings'], ['logout', 'Log Out', 'logout']] },
 ];
 
-let me = '', displayName = '', state = null, subjects = [], ui = { subject: '', search: '', genMode: 'complete', count: 10, difficulty: 'mixed', types: ['multiple_choice'], pdfSelection: [], customText: '' };
+let me = '', displayName = '', state = null, subjects = [], ui = { subject: '', subjectTab: 'overview', search: '', genMode: 'complete', count: 10, difficulty: 'mixed', types: ['multiple_choice'], pdfSelection: [], customText: '' };
 let quizSession = null, chatId = '', chatMsgs = [], currentRoute = '';
+let mockSession = null, mockTimer = null, messageTimer = null, messageSearch = '', uiMsg = { conv: '', users: [] };
 
 /* ------------------------------------------------------------ helpers */
 async function api(path, opts = {}) {
@@ -75,7 +77,33 @@ function subjectSelect(id, includeAll = false) {
 function statCard(ic, label, value) {
   return `<div class="card stat"><div class="ic">${icon(ic, 22)}</div><div><div class="val">${value}</div><div class="lab">${esc(label)}</div></div></div>`;
 }
-function fmtDate(ts) { return new Date(ts || Date.now()).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); }
+/* Reusable, timezone-safe date formatting. Handles ms, seconds, numeric strings and ISO. */
+function toMs(value) {
+  if (value == null || value === '') return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.getTime();
+  if (typeof value === 'number') return value > 1e12 ? value : (value > 0 ? value * 1000 : null);
+  if (typeof value === 'string') {
+    if (/^\d{10,13}$/.test(value)) { const n = Number(value); return n > 1e12 ? n : n * 1000; }
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+function fmtDate(value) {
+  const ms = toMs(value);
+  if (!ms) return '—';
+  const d = new Date(ms);
+  const diff = Date.now() - ms;
+  if (diff >= 0 && diff < 60_000) return 'Just now';
+  if (diff >= 0 && diff < 3_600_000) return Math.floor(diff / 60_000) + ' min ago';
+  if (diff >= 0 && diff < 86_400_000) return Math.floor(diff / 3_600_000) + ' hr ago';
+  if (diff >= 0 && diff < 604_800_000) return Math.floor(diff / 86_400_000) + ' days ago';
+  return d.toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', year: 'numeric', month: 'long', day: 'numeric' });
+}
+function fmtClock(ms) {
+  const v = toMs(ms); if (!v) return '—';
+  return new Date(v).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
 
 /* ------------------------------------------------------------ shell */
 function renderNav() {
@@ -128,12 +156,15 @@ function confirmModal(title, text, onYes) {
 function go(route) { if (route === 'logout') return doLogout(); location.hash = '#/' + route; }
 async function render() {
   currentRoute = (location.hash.replace(/^#\/?/, '').split('/')[0]) || 'dashboard';
+  if (currentRoute !== 'mockTake' && mockTimer) { clearInterval(mockTimer); mockTimer = null; }
+  if (currentRoute !== 'messages' && messageTimer) { clearInterval(messageTimer); messageTimer = null; }
   renderNav(); loading();
   if (!state) await loadState();
   try {
     const views = {
-      dashboard: viewDashboard, subjects: viewSubjects, reviewer: viewReviewer, flashcards: viewFlashcards,
-      quiz: viewQuizzes, history: viewHistory, bookmarks: viewBookmarks, mistakes: viewMistakes,
+      dashboard: viewDashboard, subjects: viewSubjects, subject: viewSubject, reviewer: viewReviewer, flashcards: viewFlashcards,
+      quiz: viewQuizzes, history: viewHistory, bookmarks: viewBookmarks, mistakes: viewMistakes, mock: viewMockExams,
+      messages: viewMessages, mockTake: viewMockTake, mockResult: viewMockResult,
       progress: viewProgress, settings: viewSettings, profile: viewProfile, assistant: viewAssistant,
       reviewerDetail: viewReviewerDetail, takeQuiz: viewTakeQuiz, quizResult: viewQuizResult, studyCards: viewStudyCards,
     };
@@ -152,14 +183,16 @@ async function loadState() {
 async function viewDashboard() {
   if (!state) await loadState();
   const s = state.stats, quick = (ic, label, route) => `<button class="btn" data-act="go" data-route="${route}">${icon(ic, 17)} ${esc(label)}</button>`;
+  const activeExams = (await api('/api/mock/attempts').catch(() => ({ attempts: [] }))).attempts.filter((a) => a.status === 'active');
   setContent(`
     <div class="section-head"><div><h2>Welcome back${displayName ? ', ' + esc(displayName) : ''}</h2><p>Here is what is happening in your study space.</p></div></div>
     <div class="grid g4" style="margin-bottom:18px">
       ${statCard('subjects', 'Subjects', s.subjects)}${statCard('file', 'Reviewers', s.reviewers)}${statCard('cards', 'Flashcards', s.cards)}${statCard('quiz', 'Quizzes taken', s.attempts)}
     </div>
     <div class="card" style="margin-bottom:18px"><div class="card-head"><h3>Quick actions</h3></div><div class="row">
-      ${quick('upload', 'Upload PDF', 'reviewer')}${quick('spark', 'Generate reviewer', 'reviewer')}${quick('cards', 'Create flashcards', 'flashcards')}${quick('quiz', 'Start quiz', 'quiz')}${quick('plus', 'Add subject', 'subjects')}
+      ${quick('plus', 'Add Subject', 'subjects')}${quick('upload', 'Upload PDF', 'reviewer')}${quick('spark', 'Generate Reviewer', 'reviewer')}${quick('file', 'Start Mock Exam', 'mock')}
     </div></div>
+    ${activeExams.length ? `<div class="card" style="margin-bottom:18px"><div class="card-head"><h3>Active mock exam</h3></div><div class="list">${activeExams.map((a) => `<div class="item"><div class="grow"><strong>Exam in progress</strong><div class="meta">Started ${fmtDate(a.created)}</div></div><button class="btn sm pri" data-act="resume-exam" data-id="${esc(a.id)}">Continue</button></div>`).join('')}</div></div>` : ''}
     <div class="grid g2">
       <div class="card"><div class="card-head"><h3>Continue studying</h3><button class="btn sm" data-act="go" data-route="progress">See progress</button></div>
         ${s.perSubject.length ? `<div class="list">${s.perSubject.slice(0, 5).map((p) => `<div class="item"><span class="swatch" style="background:${esc(p.color)}"></span><div class="grow"><strong>${esc(p.name)}</strong><div class="meta">${p.known}/${p.cards} cards known · ${p.reviewers} reviewers · ${p.attempts} quizzes</div><div class="bar" style="margin-top:8px"><i style="width:${p.cards ? Math.round(p.known / p.cards * 100) : 0}%"></i></div></div><button class="btn sm" data-act="go-subject" data-id="${esc(p.id)}">Open</button></div>`).join('')}</div>` : empty('subjects', 'No subjects yet', 'Add a subject to get started.')}
@@ -189,6 +222,53 @@ async function viewSubjects() {
       <div class="bar" style="margin-top:14px"><i style="width:${p.cards ? Math.round(p.known / p.cards * 100) : 0}%"></i></div>
       <div class="row" style="margin-top:14px"><button class="btn sm" data-act="go-subject" data-id="${esc(s.id)}">Study</button><button class="btn sm" data-act="generate-for" data-id="${esc(s.id)}">Generate with AI</button></div></div>`; }).join('')}</div>` : empty('subjects', 'No subjects found', ui.search ? 'Try a different search.' : 'Add your first subject to begin.')}`);
 }
+async function viewSubject() {
+  const id = location.hash.split('/')[2] || ui.subject;
+  if (!subjects.length) await loadState();
+  const subject = subjects.find((s) => s.id === id);
+  if (!subject) { setContent(empty('subjects', 'Subject not found', 'It may have been deleted.')); return; }
+  ui.subject = subject.id;
+  const tab = ui.subjectTab || 'overview';
+  const ps = (state?.stats?.perSubject || []).find((p) => p.id === subject.id) || {};
+  const [cardsRes, quizzesRes, reviewersRes, pdfsRes] = await Promise.all([
+    api('/api/cards?subjectId=' + encodeURIComponent(subject.id)),
+    api('/api/quizzes?subjectId=' + encodeURIComponent(subject.id)),
+    api('/api/reviewers?subjectId=' + encodeURIComponent(subject.id)),
+    api('/api/pdfs'),
+  ]);
+  const cards = cardsRes.cards, quizzes = quizzesRes.quizzes, reviewers = reviewersRes.reviewers;
+  const pdfs = pdfsRes.pdfs.filter((p) => p.subject_id === subject.id);
+  const pct = ps.cards ? Math.round((ps.known || 0) / ps.cards * 100) : 0;
+  const tabs = [['overview', 'Overview'], ['reviewers', 'Reviewers'], ['flashcards', 'Flashcards'], ['quizzes', 'Quizzes'], ['materials', 'Materials']];
+
+  let body = '';
+  if (tab === 'overview') {
+    body = `<div class="grid g4">${statCard('reviewer', 'Reviewers', reviewers.length)}${statCard('cards', 'Flashcards', cards.length)}${statCard('quiz', 'Quizzes', quizzes.length)}${statCard('progress', 'Mastery', pct + '%')}</div>
+      <div class="grid g2" style="margin-top:18px"><div class="card"><h3>Progress</h3><div class="bar" style="margin:14px 0"><i style="width:${pct}%"></i></div><p class="muted">${ps.known || 0} of ${ps.cards || 0} flashcards marked known · ${ps.attempts || 0} quiz attempts.</p></div>
+      <div class="card"><h3>Recent activity</h3>${(state?.stats?.recentActivity || []).length ? `<div class="list" style="margin-top:10px">${state.stats.recentActivity.slice(0, 5).map((a) => `<div class="item"><div class="grow"><strong>${esc(a.text)}</strong><div class="meta">${fmtDate(a.created)}</div></div></div>`).join('')}</div>` : empty('history', 'Nothing yet', 'Study actions will appear here.')}</div></div>`;
+  } else if (tab === 'reviewers') {
+    body = `<div class="card"><div class="card-head"><h3>Generated reviewers</h3><button class="btn pri sm" data-act="generate-for" data-id="${esc(subject.id)}">${icon('spark', 15)} New reviewer</button></div>
+      ${reviewers.length ? `<div class="list">${reviewers.map((r) => `<div class="item"><div class="grow"><strong>${esc(r.title)}</strong><div class="meta">${esc(r.mode)} · ${fmtDate(r.created)}</div></div><button class="btn sm" data-act="open-reviewer" data-id="${esc(r.id)}">Open</button></div>`).join('')}</div>` : empty('reviewer', 'No reviewers yet', 'Generate one from a PDF or your notes.')}</div>
+      <div class="card" style="margin-top:14px"><h3>Upload a PDF for this subject</h3><input class="input" type="file" id="genFile" accept="application/pdf"><div class="hint" id="fileInfo">Up to 20 MB. Gemini reads the whole file.</div><button class="btn pri" data-act="upload-pdf" style="margin-top:10px">${icon('upload', 15)} Upload PDF</button></div>`;
+  } else if (tab === 'flashcards') {
+    body = `<div class="card"><div class="card-head"><h3>Flashcards</h3><div class="row"><button class="btn sm" data-act="generate-cards">${icon('spark', 15)} Generate with AI</button><button class="btn sm pri" data-act="new-card">${icon('plus', 15)} Add card</button><button class="btn sm" data-act="study-cards">Study deck</button></div></div>
+      ${cards.length ? `<div class="grid g3">${cards.map((c) => `<div class="card pad-sm"><div class="card-head"><span class="chip ${c.known ? 'on' : ''}">${c.known ? 'Known' : 'Review'}</span><div class="row"><button class="btn sm icon-only" data-act="explain-card" data-id="${esc(c.id)}">${icon('spark', 14)}</button><button class="btn sm icon-only" data-act="edit-card" data-id="${esc(c.id)}">${icon('edit', 14)}</button><button class="btn sm icon-only danger" data-act="delete-card" data-id="${esc(c.id)}">${icon('trash', 14)}</button></div></div><strong>${esc(c.front)}</strong><p class="muted" style="margin-top:6px">${esc(c.back)}</p><div class="row" style="margin-top:10px"><button class="btn sm" data-act="toggle-known" data-id="${esc(c.id)}" data-known="${c.known ? 0 : 1}">${c.known ? 'Mark review' : 'Mark known'}</button></div></div>`).join('')}</div>` : empty('cards', 'No flashcards yet', 'Generate a set with Gemini or add one manually.')}</div>`;
+  } else if (tab === 'quizzes') {
+    const results = (state?.attempts || []).filter((a) => a.subject_id === subject.id);
+    body = `<div class="card"><div class="card-head"><h3>Quizzes</h3><button class="btn pri sm" data-act="generate-quiz">${icon('spark', 15)} Generate quiz</button></div>
+      ${quizzes.length ? `<div class="list">${quizzes.map((q) => `<div class="item"><div class="grow"><strong>${esc(q.title)}</strong><div class="meta">${q.question_count} questions · ${fmtDate(q.created)}</div></div><div class="row"><button class="btn sm pri" data-act="start-quiz" data-id="${esc(q.id)}">Start</button><button class="btn sm" data-act="review-quiz" data-id="${esc(q.id)}">Review</button><button class="btn sm icon-only danger" data-act="delete-quiz" data-id="${esc(q.id)}">${icon('trash', 14)}</button></div></div>`).join('')}</div>` : empty('quiz', 'No quizzes yet', 'Generate one from your reviewer or PDF.')}</div>
+      <div class="card" style="margin-top:14px"><h3>Previous results</h3>${results.length ? `<div class="list" style="margin-top:10px">${results.map((a) => `<div class="item"><div class="grow"><strong>${a.correct}/${a.total} correct</strong><div class="meta">${fmtDate(a.created)}</div></div><button class="btn sm" data-act="view-attempt" data-id="${esc(a.id)}">Review</button></div>`).join('')}</div>` : '<p class="muted">No quiz attempts yet.</p>'}</div>`;
+  } else if (tab === 'materials') {
+    body = `<div class="card"><h3>Materials</h3><input class="input" type="file" id="genFile" accept="application/pdf"><div class="hint" id="fileInfo">PDFs up to 20 MB.</div><button class="btn pri" data-act="upload-pdf" style="margin-top:10px">${icon('upload', 15)} Upload PDF</button>
+      <div class="list" style="margin-top:14px">${pdfs.length ? pdfs.map((p) => `<div class="item"><div class="grow"><strong>${esc(p.name)}</strong><div class="meta">${Math.round((p.size_bytes || 0) / 1024)} KB · ${fmtDate(p.created)}</div></div><button class="btn sm" data-act="delete-pdf" data-id="${esc(p.id)}">Remove</button></div>`).join('') : '<p class="muted">No materials uploaded for this subject.</p>'}</div></div>`;
+  }
+
+  setContent(`<div class="section-head"><div><h2>${esc(subject.name)}</h2><p>${esc(subject.description || 'No description yet.')}</p></div><div class="row"><button class="btn" data-act="edit-subject" data-id="${esc(subject.id)}">${icon('edit', 15)} Edit</button><button class="btn danger" data-act="delete-subject" data-id="${esc(subject.id)}">${icon('trash', 15)} Delete</button></div></div>
+    <div class="card pad-sm" style="margin-bottom:16px"><div class="row center"><span class="swatch" style="background:${esc(subject.color)};height:40px"></span><div class="grow"><strong>${reviewers.length} reviewers</strong><div class="meta">${cards.length} flashcards · ${quizzes.length} quizzes · ${pdfs.length} PDFs</div></div><div class="bar" style="width:140px"><i style="width:${pct}%"></i></div><span class="muted">${pct}%</span></div></div>
+    <div class="tabs-row">${tabs.map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" data-act="subject-tab" data-tab="${k}">${l}</button>`).join('')}</div>
+    <div style="margin-top:16px">${body}</div>`);
+}
+
 function subjectForm(s = {}) {
   const colors = ['#0f766e', '#2563eb', '#7c3aed', '#db2777', '#ea580c', '#0891b2', '#65a30d'];
   return `<form data-form="subject" data-id="${esc(s.id || '')}"><label class="field"><span>Name</span><input class="input" name="name" required maxlength="80" value="${esc(s.name || '')}"></label>
@@ -240,7 +320,7 @@ async function viewReviewerDetail() {
 /* generation polling */
 function waitJob(jobId, label) {
   return new Promise((resolve, reject) => {
-    const box = $('#genProgress'); if (box) { box.hidden = false; box.innerHTML = `${esc(label)} · <span class="dot ok" style="display:inline-block"></span> <span id="jobPct">10%</span><div class="bar" style="margin-top:8px"><i id="jobBar" style="width:10%"></i></div>`; }
+    const box = $('#genProgress') || $('#mockProgress'); if (box) { box.hidden = false; box.innerHTML = `${esc(label)} · <span class="dot ok" style="display:inline-block"></span> <span id="jobPct">10%</span><div class="bar" style="margin-top:8px"><i id="jobBar" style="width:10%"></i></div>`; }
     const tick = async () => {
       try {
         const { job } = await api('/api/jobs/' + jobId);
@@ -298,18 +378,28 @@ async function viewTakeQuiz() {
   const id = location.hash.split('/')[2];
   const data = await api('/api/quizzes/' + id);
   const questions = shuffle(data.questions);
-  quizSession = { id, questions, i: 0, answers: {}, checked: {}, start: Date.now() };
+  quizSession = { id, questions, i: 0, answers: {}, checked: {}, locked: {}, start: Date.now() };
   drawQuestion();
 }
 function drawQuestion() {
-  const s = quizSession, q = s.questions[s.i];
+  const s = quizSession, q = s.questions[s.i], ch = s.checked[q.id] || null, locked = !!s.locked[q.id];
   const opts = q.options_json || [];
+  const optionHTML = opts.length ? opts.map((o, i) => {
+    let cls = 'quiz-option';
+    if (locked && ch) {
+      if (norm(o) === norm(ch.answer)) cls += ' correct';
+      else if (norm(o) === norm(s.answers[q.id])) cls += ' wrong';
+    } else if (s.answers[q.id] === o) cls += ' sel';
+    return `<button class="${cls}" data-act="pick" data-value="${esc(o)}" ${locked ? 'disabled' : ''}>${String.fromCharCode(65 + i)}. ${esc(o)}</button>`;
+  }).join('') : `<label class="field"><span>Your answer</span><input class="input" id="textAnswer" value="${esc(s.answers[q.id] || '')}" ${locked ? 'disabled' : ''}></label>`;
+  const feedback = locked
+    ? `<div id="feedback"><p style="margin-top:12px;color:${ch?.correct ? 'var(--ok)' : 'var(--bad)'}">${ch?.correct ? 'Correct!' : 'Not quite.' + (ch?.answer ? ' Correct answer: ' + esc(ch.answer) : '')}</p>
+        ${ch?.explanation ? `<p class="muted" style="margin-top:6px">${esc(ch.explanation)}</p>` : ''}
+        <div class="row" style="margin-top:10px"><button class="btn" data-act="explain-quiz" data-id="${esc(q.id)}">${icon('spark', 15)} Explain with AI</button><button class="btn pri" data-act="next-question">${s.i + 1 < s.questions.length ? 'Next question' : 'Finish quiz'}</button></div></div>`
+    : `<div class="row" style="margin-top:16px"><button class="btn pri" data-act="submit-answer">Submit answer</button></div><div id="feedback"></div>`;
   setContent(`<div class="section-head"><div><h2>Question ${s.i + 1} of ${s.questions.length}</h2><p>${esc(q.type.replace('_', ' '))}</p></div><button class="btn" data-act="go" data-route="quiz">Exit</button></div>
   <div class="qprogress"><div class="bar"><i style="width:${Math.round((s.i + 1) / s.questions.length * 100)}%"></i></div><span class="muted">${s.i + 1}/${s.questions.length}</span></div>
-  <div class="card"><h3 style="font-size:1.15rem">${esc(q.question)}</h3>
-    ${opts.length ? opts.map((o, i) => `<button class="quiz-option ${s.answers[q.id] === o ? 'sel' : ''}" data-act="pick" data-value="${esc(o)}">${String.fromCharCode(65 + i)}. ${esc(o)}</button>`).join('') : `<label class="field"><span>Your answer</span><input class="input" id="textAnswer" value="${esc(s.answers[q.id] || '')}"></label>`}
-    <div class="row" style="margin-top:16px"><button class="btn pri" data-act="submit-answer">Submit answer</button></div>
-    <div id="feedback"></div></div>`);
+  <div class="card"><h3 style="font-size:1.15rem">${esc(q.question)}</h3>${optionHTML}${feedback}</div>`);
 }
 async function viewQuizResult() {
   const id = location.hash.split('/')[2];
@@ -373,6 +463,113 @@ async function viewAssistant() {
 }
 function drawChat() { const el = $('#chat'); if (el) { el.innerHTML = chatMsgs.map((m) => `<div class="msg ${m.role === 'user' ? 'me' : ''}"><div class="bubble">${esc(m.text)}</div></div>`).join(''); el.scrollTop = el.scrollHeight; } }
 
+/* --------------------------------------------------------- mock exams */
+async function viewMockExams() {
+  const { exams } = await api('/api/mock/exams');
+  const subjectOpts = subjects.map((s) => `<label class="item"><input type="checkbox" class="mock-subject" value="${esc(s.id)}" ${ui.subject === s.id ? 'checked' : ''}> <div class="grow"><strong>${esc(s.name)}</strong></div></label>`).join('');
+  setContent(`<div class="section-head"><div><h2>Mock Exams</h2><p>Simulate a real exam across one or more subjects.</p></div></div>
+  <div class="grid g2"><div class="card"><h3>Exam setup</h3>
+    <div class="field"><span>Subjects</span><div class="list">${subjectOpts || '<p class="muted">Add a subject first.</p>'}</div></div>
+    <div class="field"><span>Number of questions</span><select class="select" id="mockCount">${[10, 20, 30, 50, 100].map((n) => `<option ${n === 20 ? 'selected' : ''}>${n}</option>`).join('')}<option value="custom">Custom</option></select><input class="input" id="mockCountCustom" type="number" min="5" max="100" placeholder="Custom count" hidden></div>
+    <div class="field"><span>Question types</span><div class="chips">${[['multiple_choice', 'Multiple choice'], ['identification', 'Identification'], ['true_false', 'True / false']].map(([k, l]) => `<button class="chip ${k === 'multiple_choice' ? 'on' : ''}" data-act="mock-type" data-type="${k}">${l}</button>`).join('')}</div></div>
+    <div class="field"><span>Difficulty</span><select class="select" id="mockDiff">${['easy', 'medium', 'hard', 'mixed'].map((d) => `<option ${d === 'mixed' ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
+    <div class="field"><span>Time limit</span><select class="select" id="mockDuration"><option value="0">Untimed</option><option value="15">15 minutes</option><option value="30" selected>30 minutes</option><option value="45">45 minutes</option><option value="60">1 hour</option><option value="90">1 hour 30 minutes</option><option value="120">2 hours</option><option value="custom">Custom</option></select><input class="input" id="mockDurationCustom" type="number" min="1" max="180" placeholder="Minutes" hidden></div>
+    <button class="btn pri" data-act="mock-create" style="width:100%">${icon('spark', 16)} Generate mock exam</button>
+    <div id="mockProgress" class="progress-note" hidden></div>
+  </div>
+  <div class="card"><h3>Your mock exams</h3>${exams.length ? `<div class="list" style="margin-top:12px">${exams.map((e) => `<div class="item"><div class="grow"><strong>${esc(e.title)}</strong><div class="meta">${e.question_count} questions · ${e.duration_minutes ? e.duration_minutes + ' min' : 'Untimed'} · ${fmtDate(e.created)}</div></div><button class="btn sm pri" data-act="mock-start" data-id="${esc(e.id)}">Start</button></div>`).join('')}</div>` : empty('file', 'No mock exams yet', 'Configure one and let Gemini build it.')}</div></div>`);
+}
+async function viewMockTake() {
+  const id = location.hash.split('/')[2];
+  const d = await api('/api/mock/attempts/' + id);
+  if (d.attempt.status !== 'active') return location.hash = '#/mockResult/' + id;
+  mockSession = {
+    attemptId: id, attempt: d.attempt, questions: d.questions,
+    answers: Object.fromEntries(d.answers.map((a) => [a.question_id, a.given])),
+    flags: new Set(d.flags), i: 0,
+  };
+  drawMockQuestion(); startMockTimer();
+}
+function mockRemaining() {
+  if (!mockSession?.deadline) return null;
+  return Math.max(0, mockSession.deadline - Date.now());
+}
+function startMockTimer() {
+  if (mockTimer) clearInterval(mockTimer);
+  mockTimer = setInterval(async () => {
+    if (!mockSession || mockSession.attempt.status !== 'active') { clearInterval(mockTimer); mockTimer = null; return; }
+    const left = mockRemaining();
+    const el = $('#mockClock');
+    if (left === null) { if (el) el.textContent = 'Untimed'; return; }
+    const m = Math.floor(left / 60000), s = Math.floor((left % 60000) / 1000);
+    if (el) { el.textContent = `${m}:${String(s).padStart(2, '0')}`; el.style.color = left < 300000 ? 'var(--bad)' : ''; }
+    if (left <= 0) { clearInterval(mockTimer); mockTimer = null; await submitMock(true); }
+  }, 1000);
+}
+function drawMockQuestion() {
+  const s = mockSession, q = s.questions[s.i], left = mockRemaining();
+  const nav = s.questions.map((qq, i) => {
+    const answered = !!s.answers[qq.id];
+    return `<button class="chip ${i === s.i ? 'on' : ''} ${s.flags.has(qq.id) ? 'warn' : ''}" data-act="mock-jump" data-i="${i}" style="min-width:38px;justify-content:center">${i + 1}${answered ? '✓' : ''}${s.flags.has(qq.id) ? '⚑' : ''}</button>`;
+  }).join('');
+  const opts = q.options_json || [];
+  setContent(`<div class="section-head"><div><h2>Question ${s.i + 1} of ${s.questions.length}</h2><p>Answers are not revealed during the exam.</p></div><div class="row"><span class="chip" id="mockClock">${left === null ? 'Untimed' : Math.floor(left / 60000) + ':' + String(Math.floor((left % 60000) / 1000)).padStart(2, '0')}</span><button class="btn" data-act="mock-review">Review answers</button><button class="btn pri" data-act="mock-submit">Submit exam</button></div></div>
+  <div class="card"><h3 style="font-size:1.15rem">${esc(q.question)}</h3>
+    ${opts.length ? opts.map((o, i) => `<button class="quiz-option ${s.answers[q.id] === o ? 'sel' : ''}" data-act="mock-pick" data-value="${esc(o)}">${String.fromCharCode(65 + i)}. ${esc(o)}</button>`).join('') : `<label class="field"><span>Your answer</span><input class="input" id="mockAnswer" value="${esc(s.answers[q.id] || '')}"></label>`}
+    <div class="row" style="margin-top:14px"><button class="btn" data-act="mock-prev" ${s.i === 0 ? 'disabled' : ''}>Previous</button><button class="btn" data-act="mock-flag">${s.flags.has(q.id) ? 'Unflag' : 'Flag for review'}</button><div class="spacer"></div><button class="btn" data-act="mock-next" ${s.i + 1 >= s.questions.length ? 'disabled' : ''}>Next</button></div>
+  </div>
+  <div class="card" style="margin-top:14px"><h3>Question navigation</h3><div class="chips" style="margin-top:10px;flex-wrap:wrap">${nav}</div><p class="hint" style="margin-top:10px">✓ answered · ⚑ flagged</p></div>`);
+}
+async function saveMockAnswer(value, flag) {
+  const s = mockSession, q = s.questions[s.i];
+  if (value !== undefined) s.answers[q.id] = value;
+  if (flag === true) s.flags.add(q.id); else if (flag === false) s.flags.delete(q.id);
+  try { await post('/api/mock/attempts/' + s.attemptId + '/answer', { questionId: q.id, value: s.answers[q.id] || '', flag: s.flags.has(q.id) }); }
+  catch (e) { toast(e.message); }
+}
+async function submitMock(auto) {
+  try { const r = await post('/api/mock/attempts/' + mockSession.attemptId + '/submit', { auto: !!auto }); location.hash = '#/mockResult/' + r.attempt.id; }
+  catch (e) { toast(e.message); }
+}
+async function viewMockResult() {
+  const id = location.hash.split('/')[2];
+  const d = await api('/api/mock/attempts/' + id + '/result');
+  const pct = d.attempt.total ? Math.round(d.attempt.score / d.attempt.total * 100) : 0;
+  const breakdown = (map) => Object.entries(map).map(([k, v]) => `<div class="item"><div class="grow"><strong>${esc(k)}</strong><div class="meta">${v.correct}/${v.total} correct</div><div class="bar" style="margin-top:6px"><i style="width:${v.total ? Math.round(v.correct / v.total * 100) : 0}%"></i></div></div></div>`).join('');
+  setContent(`<div class="section-head"><div><h2>Mock exam results</h2><p>${d.attempt.auto ? 'Automatically submitted when time expired.' : 'Exam submitted.'}</p></div><div class="row"><button class="btn" data-act="go" data-route="mock">All exams</button><button class="btn pri" data-act="mock-retake" data-id="${esc(d.attempt.exam_id)}">Retake</button></div></div>
+  <div class="grid g4">${statCard('check', 'Score', `${d.attempt.score}/${d.attempt.total}`)}${statCard('progress', 'Percentage', pct + '%')}${statCard('mistakes', 'Incorrect', d.attempt.incorrect)}${statCard('history', 'Unanswered', d.attempt.unanswered)}</div>
+  <div class="grid g2" style="margin-top:18px"><div class="card"><h3>By subject</h3><div class="list" style="margin-top:10px">${breakdown(d.bySubject)}</div></div><div class="card"><h3>By question type</h3><div class="list" style="margin-top:10px">${breakdown(d.byType)}</div></div></div>
+  <div class="card" style="margin-top:18px"><h3>Answer review</h3><div class="list" style="margin-top:12px">${d.items.map((x) => `<div class="item"><div class="grow"><strong>${esc(x.question)}</strong><div class="meta">${esc(x.subject)} · ${esc(x.type.replace('_', ' '))}</div><div class="meta">Your answer: ${esc(x.given || '—')} · Correct: ${esc(x.answer)} ${x.correct ? '✓' : '✕'}</div>${x.explanation ? `<div class="meta">${esc(x.explanation)}</div>` : ''}</div></div>`).join('')}</div></div>`);
+}
+
+/* ------------------------------------------------------------ messages */
+async function viewMessages() {
+  if (uiMsg.conv) return drawConversation();
+  const [convs, contacts, reqs] = await Promise.all([api('/api/messages/conversations'), api('/api/messages/contacts'), api('/api/messages/requests')]);
+  setContent(`<div class="section-head"><div><h2>Messages</h2><p>Private conversations with other registered users.</p></div></div>
+  <div class="grid g2"><div class="card"><h3>Find people</h3><div class="row"><input class="input" id="userSearch" style="flex:1" placeholder="Search username or name…"><button class="btn" data-act="user-search">Search</button></div><div id="userResults" class="list" style="margin-top:12px"></div>
+    <h3 style="margin-top:18px">Requests</h3>${reqs.requests.length ? `<div class="list" style="margin-top:10px">${reqs.requests.map((r) => `<div class="item"><div class="grow"><strong>${esc(r.from_key)}</strong><div class="meta">wants to connect</div></div><button class="btn sm pri" data-act="accept-request" data-id="${esc(r.id)}">Accept</button></div>`).join('')}</div>` : '<p class="muted">No pending requests.</p>'}</div>
+  <div class="card"><h3>Conversations</h3>${convs.conversations.length ? `<div class="list" style="margin-top:10px">${convs.conversations.map((c) => `<button class="item" data-act="open-conv" data-id="${esc(c.id)}"><div class="grow"><strong>${esc(c.peer_name || c.peer_key)}</strong><div class="meta">${esc(c.last_message || 'No messages yet')} · ${fmtDate(c.last_at)}</div></div>${c.unread ? `<span class="chip on">${c.unread}</span>` : ''}</button>`).join('')}</div>` : empty('chat', 'No conversations', 'Search for a user to start chatting.')}
+    <h3 style="margin-top:18px">Contacts</h3>${contacts.contacts.length ? `<div class="list" style="margin-top:10px">${contacts.contacts.map((c) => `<div class="item"><div class="grow"><strong>${esc(c.contact_name || c.contact_key)}</strong><div class="meta">@${esc(c.contact_key)}</div></div><button class="btn sm" data-act="start-chat" data-peer="${esc(c.contact_key)}">Message</button></div>`).join('')}</div>` : '<p class="muted">No contacts yet.</p>'}</div></div>`);
+}
+async function drawConversation() {
+  const id = uiMsg.conv;
+  const [convRes, msgRes] = await Promise.all([api('/api/messages/conversations'), api('/api/messages/conversations/' + id + '/messages')]);
+  const conv = convRes.conversations.find((c) => c.id === id);
+  setContent(`<div class="section-head"><div><h2>${esc(conv?.peer_name || 'Conversation')}</h2><p>@${esc(conv?.peer_key || '')}</p></div><button class="btn" data-act="message-back">Back to messages</button></div>
+  <div class="card"><div class="chat" id="msgList">${msgRes.messages.map((m) => `<div class="msg ${m.sender_key === me ? 'me' : ''}"><div class="bubble">${esc(m.text)}</div><small>${fmtClock(m.created)}</small></div>`).join('')}</div>
+  <div class="row" style="margin-top:12px"><input class="input" id="msgInput" style="flex:1" placeholder="Write a message…"><button class="btn pri" data-act="send-message">Send</button></div></div>`);
+  const list = $('#msgList'); if (list) list.scrollTop = list.scrollHeight;
+  if (messageTimer) clearInterval(messageTimer);
+  messageTimer = setInterval(async () => {
+    try {
+      const r = await api('/api/messages/conversations/' + uiMsg.conv + '/messages');
+      const el = $('#msgList');
+      if (el) { el.innerHTML = r.messages.map((m) => `<div class="msg ${m.sender_key === me ? 'me' : ''}"><div class="bubble">${esc(m.text)}</div><small>${fmtClock(m.created)}</small></div>`).join(''); el.scrollTop = el.scrollHeight; }
+    } catch (e) {}
+  }, 5000);
+}
+
 /* ------------------------------------------------------------ events */
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]'); if (!el) return;
@@ -380,7 +577,9 @@ document.addEventListener('click', async (e) => {
   try {
     switch (a) {
       case 'go': closeModal(); go(el.dataset.route); break;
-      case 'go-subject': ui.subject = id; state = await api('/api/state'); go('flashcards'); break;
+      case 'go-subject': ui.subject = id; ui.subjectTab = 'overview'; state = await api('/api/state'); location.hash = '#/subject/' + id; break;
+      case 'subject-tab': ui.subjectTab = el.dataset.tab; render(); break;
+      case 'delete-pdf': await api('/api/pdfs/' + id, { method: 'DELETE' }); toast('PDF removed'); state = null; render(); break;
       case 'logout': await doLogout(); break;
       case 'close-modal': closeModal(); break;
       case 'confirm-yes': closeModal(); if (window.__confirm) await window.__confirm(); break;
@@ -417,22 +616,28 @@ document.addEventListener('click', async (e) => {
       case 'start-quiz': location.hash = '#/takeQuiz/' + id; break;
       case 'review-quiz': { const d = await api('/api/quizzes/' + id + '?review=1'); openModal('Quiz review', `<div class="list">${d.questions.map((q) => `<div class="item"><div class="grow"><strong>${esc(q.question)}</strong><div class="meta">Answer: ${esc(q.answer)}</div><div class="meta">${esc(q.explanation || '')}</div></div></div>`).join('')}</div>`, '', true); break; }
       case 'delete-quiz': await api('/api/quizzes/' + id, { method: 'DELETE' }); toast('Quiz deleted'); render(); break;
-      case 'pick': quizSession.answers[quizSession.questions[quizSession.i].id] = el.dataset.value; drawQuestion(); break;
+      case 'pick': {
+        const q = quizSession.questions[quizSession.i];
+        if (quizSession.locked[q.id]) { toast('This answer is locked. Continue to the next question.'); break; }
+        quizSession.answers[q.id] = el.dataset.value;
+        drawQuestion();
+        break;
+      }
       case 'submit-answer': {
         const q = quizSession.questions[quizSession.i];
+        if (quizSession.locked[q.id]) break;
         const typed = $('#textAnswer')?.value;
         if (typed) quizSession.answers[q.id] = typed;
         const given = quizSession.answers[q.id] || '';
         if (!given) { toast('Choose an answer first.'); break; }
-        const fb = $('#feedback');
-        fb.innerHTML = '<p class="muted" style="margin-top:12px">Checking your answer…</p>';
+        quizSession.locked[q.id] = true;
+        drawQuestion();
         try {
-          const checked = await post('/api/quizzes/' + quizSession.id + '/check', { questionId: q.id, value: given });
-          quizSession.checked[q.id] = checked;
-          fb.innerHTML = `<p style="margin-top:12px;color:${checked.correct ? 'var(--ok)' : 'var(--bad)'}">${checked.correct ? 'Correct!' : 'Not quite. Correct answer: ' + esc(checked.answer)}</p>
-            ${checked.explanation ? `<p class="muted" style="margin-top:6px">${esc(checked.explanation)}</p>` : ''}
-            <div class="row" style="margin-top:10px"><button class="btn" data-act="explain-quiz" data-id="${esc(q.id)}">${icon('spark', 15)} Explain with AI</button><button class="btn pri" data-act="next-question">${quizSession.i + 1 < quizSession.questions.length ? 'Next question' : 'Finish quiz'}</button></div>`;
-        } catch (err) { fb.innerHTML = `<p style="color:var(--bad);margin-top:12px">${esc(err.message)}</p>`; }
+          quizSession.checked[q.id] = await post('/api/quizzes/' + quizSession.id + '/check', { questionId: q.id, value: given });
+        } catch (err) {
+          quizSession.checked[q.id] = { correct: false, answer: '', explanation: err.message };
+        }
+        drawQuestion();
         break;
       }
       case 'explain-quiz': {
@@ -459,6 +664,57 @@ document.addEventListener('click', async (e) => {
       case 'quick': $$('[data-act=quick]').forEach((b) => b.classList.remove('on')); el.classList.add('on'); $('#chatInput').focus(); break;
       case 'send-chat': await sendChat(); break;
       case 'clear-chat': chatMsgs = []; chatId = ''; drawChat(); break;
+      case 'mock-type': { $$('[data-act=mock-type]').forEach((b) => b.classList.remove('on')); el.classList.add('on'); break; }
+      case 'mock-create': {
+        const subjectIds = $$('.mock-subject:checked').map((x) => x.value);
+        const cv = $('#mockCount')?.value, dv = $('#mockDuration')?.value;
+        const count = cv === 'custom' ? Number($('#mockCountCustom').value) : Number(cv);
+        const duration = dv === 'custom' ? Number($('#mockDurationCustom').value) : Number(dv);
+        const types = $$('[data-act=mock-type].on').map((x) => x.dataset.type);
+        if (!subjectIds.length) { toast('Select at least one subject.'); break; }
+        try {
+          const { jobId } = await post('/api/mock/create', { subjectIds, count, types, difficulty: $('#mockDiff').value, durationMinutes: duration });
+          const result = await waitJob(jobId, 'Gemini is building your exam');
+          toast(`Exam ready with ${result.count} questions`);
+          state = null; location.hash = '#/mock';
+        } catch (err) { toast(err.message); }
+        break;
+      }
+      case 'mock-start': { const r = await post('/api/mock/exams/' + id + '/start', {}); location.hash = '#/mockTake/' + r.attempt.id; break; }
+      case 'resume-exam': location.hash = '#/mockTake/' + id; break;
+      case 'mock-retake': { const r = await post('/api/mock/exams/' + id + '/start', {}); location.hash = '#/mockTake/' + r.attempt.id; break; }
+      case 'mock-pick': await saveMockAnswer(el.dataset.value); drawMockQuestion(); break;
+      case 'mock-flag': { const q = mockSession.questions[mockSession.i]; await saveMockAnswer(undefined, !mockSession.flags.has(q.id)); drawMockQuestion(); break; }
+      case 'mock-prev': mockSession.i = Math.max(0, mockSession.i - 1); drawMockQuestion(); break;
+      case 'mock-next': mockSession.i = Math.min(mockSession.questions.length - 1, mockSession.i + 1); drawMockQuestion(); break;
+      case 'mock-jump': closeModal(); mockSession.i = Number(el.dataset.i); drawMockQuestion(); break;
+      case 'mock-review': {
+        const s = mockSession;
+        openModal('Review before submitting', s.questions.map((q, i) => `<div class="item"><div class="grow"><strong>${i + 1}. ${esc(q.question.slice(0, 90))}</strong><div class="meta">${s.answers[q.id] ? 'Answered' : 'Unanswered'}${s.flags.has(q.id) ? ' · Flagged' : ''}</div></div><button class="btn sm" data-act="mock-jump" data-i="${i}">Go</button></div>`).join(''), '', true);
+        break;
+      }
+      case 'mock-submit': await submitMock(false); break;
+      case 'user-search': {
+        const q = $('#userSearch')?.value || '';
+        const r = await api('/api/users/search?q=' + encodeURIComponent(q));
+        uiMsg.users = r.users;
+        const box = $('#userResults');
+        if (box) box.innerHTML = r.users.length ? r.users.map((u) => `<div class="item"><div class="grow"><strong>${esc(u.displayName)}</strong><div class="meta">@${esc(u.username)}</div></div><div class="row"><button class="btn sm pri" data-act="start-chat" data-peer="${esc(u.username)}">Message</button><button class="btn sm" data-act="request-contact" data-peer="${esc(u.username)}">Request</button></div></div>`).join('') : '<p class="muted">No users found.</p>';
+        break;
+      }
+      case 'start-chat': { const r = await post('/api/messages/conversations', { peer: el.dataset.peer }); uiMsg.conv = r.conversation.id; render(); break; }
+      case 'request-contact': await post('/api/messages/requests', { username: el.dataset.peer }); toast('Request sent'); break;
+      case 'accept-request': await post('/api/messages/requests/' + id + '/accept', {}); toast('Contact added'); render(); break;
+      case 'open-conv': uiMsg.conv = id; render(); break;
+      case 'message-back': uiMsg.conv = ''; render(); break;
+      case 'send-message': {
+        const input = $('#msgInput'), text = input?.value.trim();
+        if (!text) break;
+        input.value = '';
+        await post('/api/messages/conversations/' + uiMsg.conv + '/messages', { text });
+        await drawConversation();
+        break;
+      }
       case 'view-attempt': location.hash = '#/quizResult/' + id; break;
     }
   } catch (err) { toast(err.message || 'Something went wrong'); }
@@ -471,10 +727,19 @@ document.addEventListener('change', async (e) => {
     if (a === 'subject-change') { ui.subject = el.value; ui.pdfSelection = []; if (currentRoute === 'studyCards') cardSession = null; await render(); }
     if (a === 'theme-select') { localStorage.setItem('study_theme', el.value); applyTheme(); }
     if (el.id === 'genFile') { const f = el.files[0]; $('#fileInfo').textContent = f ? `${f.name} · ${(f.size / 1024).toFixed(0)} KB` : 'PDFs up to 20 MB.'; }
+    if (el.id === 'mockCount') { const c = $('#mockCountCustom'); if (c) c.hidden = el.value !== 'custom'; }
+    if (el.id === 'mockDuration') { const c = $('#mockDurationCustom'); if (c) c.hidden = el.value !== 'custom'; }
+    if (el.id === 'mockAnswer') await saveMockAnswer(el.value);
+    if (el.id === 'userSearch') { const r = await api('/api/users/search?q=' + encodeURIComponent(el.value)); uiMsg.users = r.users; const box = $('#userResults'); if (box) box.innerHTML = r.users.map((u) => `<div class="item"><div class="grow"><strong>${esc(u.displayName)}</strong><div class="meta">@${esc(u.username)}</div></div><button class="btn sm pri" data-act="start-chat" data-peer="${esc(u.username)}">Message</button></div>`).join(''); }
   } catch (err) { toast(err.message); }
 });
 document.addEventListener('input', (e) => { if (e.target.id === 'subjectSearch') { ui.search = e.target.value; const pos = e.target.selectionStart; viewSubjects().then(() => { const n = $('#subjectSearch'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }); } });
-document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'chatInput') { e.preventDefault(); sendChat(); } });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  if (e.target.id === 'chatInput') { e.preventDefault(); sendChat(); }
+  if (e.target.id === 'msgInput') { e.preventDefault(); document.querySelector('[data-act=send-message]')?.click(); }
+  if (e.target.id === 'userSearch') { e.preventDefault(); document.querySelector('[data-act=user-search]')?.click(); }
+});
 
 document.addEventListener('submit', async (e) => {
   const f = e.target.closest('[data-form]'); if (!f) return;

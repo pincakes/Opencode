@@ -14,9 +14,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, 'data');
 const FILE = path.join(DATA_DIR, 'store.json');
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
-const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, max: 4 }) : null;
+const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, max: 4, idleTimeoutMillis: 20000 }) : null;
+if (pool) pool.on('error', (err) => console.error('[reviewer] Neon pool error:', err.code || err.message));
 
-const TABLES = ['rv_subjects', 'rv_pdfs', 'rv_reviewers', 'rv_topics', 'rv_cards', 'rv_quizzes', 'rv_questions', 'rv_attempts', 'rv_answers', 'rv_bookmarks', 'rv_activity', 'rv_meta', 'rv_jobs'];
+const TABLES = ['rv_subjects', 'rv_pdfs', 'rv_reviewers', 'rv_topics', 'rv_cards', 'rv_quizzes', 'rv_questions', 'rv_attempts', 'rv_answers', 'rv_bookmarks', 'rv_activity', 'rv_meta', 'rv_jobs',
+  'rv_exams', 'rv_exam_questions', 'rv_exam_attempts', 'rv_exam_answers', 'rv_exam_flags',
+  'rv_contacts', 'rv_message_requests', 'rv_conversations', 'rv_messages'];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 let ready = null;
@@ -44,6 +47,21 @@ async function ensureStore() {
         `CREATE TABLE IF NOT EXISTS rv_activity (id text PRIMARY KEY, owner_key text NOT NULL, kind text NOT NULL, text text NOT NULL, created bigint NOT NULL)`,
         `CREATE TABLE IF NOT EXISTS rv_meta (owner_key text NOT NULL, k text NOT NULL, v text NOT NULL, PRIMARY KEY(owner_key,k))`,
         `CREATE TABLE IF NOT EXISTS rv_jobs (id text PRIMARY KEY, owner_key text NOT NULL, type text NOT NULL, status text NOT NULL, progress int NOT NULL, result_json text, error text, created bigint NOT NULL, updated bigint NOT NULL)`,
+        `ALTER TABLE rv_questions ADD COLUMN IF NOT EXISTS accepted_answers_json text DEFAULT '[]'`,
+        `CREATE TABLE IF NOT EXISTS rv_exams (id text PRIMARY KEY, owner_key text NOT NULL, title text NOT NULL, subject_ids_json text DEFAULT '[]', question_count int NOT NULL, types_json text DEFAULT '[]', difficulty text DEFAULT 'mixed', duration_minutes int DEFAULT 0, created bigint NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS rv_exam_questions (id text PRIMARY KEY, owner_key text NOT NULL, exam_id text NOT NULL, subject_id text NOT NULL, type text NOT NULL, question text NOT NULL, options_json text DEFAULT '[]', answer text NOT NULL, accepted_answers_json text DEFAULT '[]', explanation text DEFAULT '', position int NOT NULL)`,
+        `CREATE INDEX IF NOT EXISTS rv_exam_q_exam ON rv_exam_questions(exam_id)`,
+        `CREATE TABLE IF NOT EXISTS rv_exam_attempts (id text PRIMARY KEY, owner_key text NOT NULL, exam_id text NOT NULL, deadline bigint NOT NULL, score int DEFAULT 0, total int NOT NULL, correct int DEFAULT 0, incorrect int DEFAULT 0, unanswered int DEFAULT 0, seconds int DEFAULT 0, status text DEFAULT 'active', submitted_at bigint, auto int DEFAULT 0, created bigint NOT NULL)`,
+        `ALTER TABLE rv_exam_attempts ADD COLUMN IF NOT EXISTS auto int DEFAULT 0`,
+        `CREATE TABLE IF NOT EXISTS rv_exam_answers (id text PRIMARY KEY, owner_key text NOT NULL, attempt_id text NOT NULL, question_id text NOT NULL, given text DEFAULT '', correct int DEFAULT 0, created bigint NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS rv_exam_flags (id text PRIMARY KEY, owner_key text NOT NULL, attempt_id text NOT NULL, question_id text NOT NULL, created bigint NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS rv_contacts (owner_key text NOT NULL, contact_key text NOT NULL, contact_name text DEFAULT '', created bigint NOT NULL, PRIMARY KEY(owner_key,contact_key))`,
+        `CREATE TABLE IF NOT EXISTS rv_message_requests (id text PRIMARY KEY, owner_key text NOT NULL, from_key text NOT NULL, to_key text NOT NULL, status text DEFAULT 'pending', created bigint NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS rv_conversations (id text PRIMARY KEY, owner_key text NOT NULL, peer_key text NOT NULL, peer_name text DEFAULT '', thread_id text DEFAULT '', last_message text DEFAULT '', last_at bigint NOT NULL, unread int DEFAULT 0, created bigint NOT NULL)`,
+        `ALTER TABLE rv_conversations ADD COLUMN IF NOT EXISTS thread_id text DEFAULT ''`,
+        `CREATE INDEX IF NOT EXISTS rv_conv_owner ON rv_conversations(owner_key)`,
+        `CREATE TABLE IF NOT EXISTS rv_messages (id text PRIMARY KEY, owner_key text NOT NULL, conversation_id text NOT NULL, sender_key text NOT NULL, receiver_key text NOT NULL, text text NOT NULL, read int DEFAULT 0, created bigint NOT NULL)`,
+        `CREATE INDEX IF NOT EXISTS rv_msg_conv ON rv_messages(conversation_id)`,
       ];
       for (const sql of statements) await pool.query(sql);
     })().catch((e) => { ready = null; throw e; });
@@ -109,6 +127,15 @@ export async function list(table, owner) {
   const ordered = new Set(['rv_subjects', 'rv_pdfs', 'rv_reviewers', 'rv_cards', 'rv_quizzes', 'rv_attempts', 'rv_answers', 'rv_activity', 'rv_jobs']);
   const order = ordered.has(table) ? ' ORDER BY created DESC NULLS LAST' : '';
   const res = await pool.query(`SELECT * FROM ${table} WHERE owner_key=$1${order}`, [owner]);
+  return res.rows.map(decode);
+}
+/** Internal use only: caller must verify ownership before using this. */
+export async function listAny(table, field, value) {
+  checkTable(table); await ensureStore();
+  if (!pool) return readFile()[table].filter((x) => x[field] === value).map(decode);
+  const ordered = new Set(['rv_subjects', 'rv_pdfs', 'rv_reviewers', 'rv_cards', 'rv_quizzes', 'rv_attempts', 'rv_answers', 'rv_activity', 'rv_jobs', 'rv_exams', 'rv_exam_attempts', 'rv_exam_answers', 'rv_exam_flags', 'rv_contacts', 'rv_message_requests', 'rv_conversations', 'rv_messages']);
+  const order = ordered.has(table) ? ' ORDER BY created DESC NULLS LAST' : ' ORDER BY position ASC NULLS LAST';
+  const res = await pool.query(`SELECT * FROM ${table} WHERE ${field}=$1${order}`, [value]);
   return res.rows.map(decode);
 }
 export async function remove(table, id, owner) {

@@ -56,6 +56,21 @@ Your original file also remains at `~/reviewer.html` and `~/reviewer.html.backup
 - **Accounts**: signup/login with invite code, scrypt-hashed passwords, signed HttpOnly session cookies, rate-limited login; all AI and PDF endpoints require a session
 - **Security**: key only on the server, env validation, request validation, 512 KB JSON limit, 20 MB PDF limit, 25 requests/minute per device, generic error messages (no server stacks or key leakage)
 
+## Major upgrade (latest)
+
+The sidebar is now: MAIN — Dashboard, My Subjects, AI Reviewer, Mock Exams, Study History; COMMUNITY — Messages; ACCOUNT — Profile, Settings, Log Out. Flashcards and quizzes live inside each subject page (Overview / Reviewers / Flashcards / Quizzes / Materials).
+
+Highlights:
+
+- **Quiz locking**: after submit, the chosen answer is locked and highlighted green/red, the correct answer and explanation appear, and Next is always available — never gated on correctness.
+- **Identification questions**: Gemini supplies `accepted_answers` separately; checking ignores case, extra spaces and reasonable wording variants.
+- **Mock exams**: multi-subject setup, 10/20/30/50/100 or custom counts, question types, difficulty, timed or untimed with a server-side deadline, question flagging, navigation, auto-submit on expiry, results by subject/type, detailed review and retakes.
+- **Messages**: real user-to-user chat with user search, contacts, message requests, unread counts, conversation history, polling updates and strict ownership checks. No fake online/typing indicators.
+- **Dates**: one reusable formatter handles numeric strings, ms/seconds, ISO values and invalid input in Asia/Manila time with relative labels.
+- **Visual redesign**: editorial-inspired typography, subtle borders, custom subject cards, calmer empty states, light/dark themes and a mobile drawer.
+
+All new records are owner-scoped in Postgres/local JSON. Existing accounts and all earlier data are preserved.
+
 ## New study platform (`/`)
 
 After login you land on the dashboard. Navigation is through the sidebar (a slide-out drawer on phones):

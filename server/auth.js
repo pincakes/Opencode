@@ -18,7 +18,8 @@ const USERS_FILE = path.join(__dirname, 'data', 'users.json');
 const COOKIE = 'rv_session';
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
-const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, max: 3 }) : null;
+const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, max: 3, idleTimeoutMillis: 20000 }) : null;
+if (pool) pool.on('error', (err) => console.error('[reviewer] Neon auth pool error:', err.code || err.message));
 let tableReady = null;
 
 const SECRET = (process.env.SESSION_SECRET || '').trim() ||
@@ -96,6 +97,37 @@ async function updatePasswordHash(username, passwordHash) {
   if (!user) throw new Error('User not found');
   user.passwordHash = passwordHash;
   saveUsers(users);
+}
+
+/* ------------------------------------------------------------ public lookup */
+
+export async function searchUsers(query, exclude) {
+  const q = String(query || '').toLowerCase().trim().slice(0, 40);
+  const skip = String(exclude || '').toLowerCase();
+  const pattern = q ? `%${q}%` : '%';
+  let rows;
+  if (pool) {
+    await ensureTable();
+    const res = await pool.query(
+      'SELECT username, created FROM reviewer_users WHERE username_key <> $1 AND (username_key LIKE $2 OR lower(username) LIKE $2) ORDER BY created DESC LIMIT 20',
+      [skip, pattern]
+    );
+    rows = res.rows;
+  } else {
+    rows = loadUsers().filter((u) => u.username.toLowerCase() !== skip && u.username.toLowerCase().includes(q)).slice(0, 20);
+  }
+  const { metaGet } = await import('./store.js');
+  return Promise.all(rows.map(async (u) => ({
+    username: u.username,
+    created: u.created || 0,
+    displayName: (await metaGet(u.username.toLowerCase(), 'displayName')) || u.username,
+  })));
+}
+export async function getUserPublic(username) {
+  const user = await findUser(username);
+  if (!user) return null;
+  const { metaGet } = await import('./store.js');
+  return { username: user.username, displayName: (await metaGet(user.username.toLowerCase(), 'displayName')) || user.username };
 }
 
 /* -------------------------------------------------------------- sessions */

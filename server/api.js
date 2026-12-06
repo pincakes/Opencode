@@ -1,6 +1,7 @@
 /** New study-platform API. All endpoints are authenticated and owner-scoped. */
 import { GoogleGenAI } from '@google/genai';
 import * as store from './store.js';
+import { searchUsers, getUserPublic } from './auth.js';
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const TYPES = ['multiple_choice', 'true_false', 'identification', 'enumeration'];
@@ -22,8 +23,9 @@ function norm(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '
 function isCorrect(q, given) {
   const n = norm(given);
   if (!n) return false;
+  const accepted = [q.answer, ...(Array.isArray(q.accepted_answers_json) ? q.accepted_answers_json : [])];
+  if (accepted.some((x) => n === norm(x))) return true;
   const a = norm(q.answer);
-  if (n === a) return true;
   if (q.type === 'true_false') {
     if (a.startsWith('t') && n === 'true') return true;
     if (a.startsWith('f') && n === 'false') return true;
@@ -375,7 +377,7 @@ export function registerApi(app, opts) {
       const isQuiz = kind === 'quiz';
       const types = isQuiz ? (Array.isArray(req.body?.types) ? req.body.types.filter((t) => TYPES.includes(t)) : ['multiple_choice']) : [];
       const format = isQuiz
-        ? `{"questions":[{"type":"${types[0] || 'multiple_choice'}","question":"...","options":["A","B","C","D"],"answer":"...","explanation":"..."}]}`
+        ? `{"questions":[{"type":"${types[0] || 'multiple_choice'}","question":"...","options":["A","B","C","D"],"answer":"...","accepted_answers":["alternative wording"],"explanation":"..."}]}`
         : `{"cards":[{"front":"...","back":"...","explanation":"..."}]}`;
       const instruction = isQuiz
         ? `Generate ${count} ${difficulty} questions for "${subject.name}" using ONLY the supplied material. Allowed types: ${types.join(', ') || 'multiple_choice'}. For multiple_choice give exactly 4 options and an answer that matches one option exactly. For true_false use options ["True","False"]. Include a short explanation. Return JSON exactly as ${format}. Plain text only.`
@@ -388,7 +390,8 @@ export function registerApi(app, opts) {
       if (isQuiz) {
         const quiz = await store.insert('rv_quizzes', { id: uid(), owner_key: owner, subject_id: subject.id, title: `${subject.name} quiz (${difficulty})`, source_name: (source.names[0] || 'Study material').slice(0, 120), question_count: 0, created: now });
         for (const q of (Array.isArray(value.questions) ? value.questions : []).slice(0, count)) {
-          const question = str(q.question, 1200), answer = str(q.answer, 800);
+          const question = str(q.question, 1200);
+          const answer = str(q.answer || (Array.isArray(q.accepted_answers) ? q.accepted_answers[0] : ''), 800);
           const key = norm(question);
           if (!question || !answer || seen.has(key)) continue;
           seen.add(key);
@@ -397,7 +400,7 @@ export function registerApi(app, opts) {
           // Store the exact option text as the answer so scoring matches what the student sees.
           const exact = options.find((o) => norm(o) === norm(answer));
           const finalAnswer = exact || answer;
-          await store.insert('rv_questions', { id: uid(), owner_key: owner, quiz_id: quiz.id, type, question, options_json: options, answer: finalAnswer, explanation: str(q.explanation, 2000), position: saved });
+          await store.insert('rv_questions', { id: uid(), owner_key: owner, quiz_id: quiz.id, type, question, options_json: options, answer: finalAnswer, accepted_answers_json: arr(q.accepted_answers, 8), explanation: str(q.explanation, 2000), position: saved });
           saved++;
         }
         await store.update('rv_quizzes', quiz.id, owner, { question_count: saved });
@@ -452,5 +455,286 @@ export function registerApi(app, opts) {
       const mapped = mapGeminiError(e);
       fail(res, mapped.status, mapped.code, mapped.message);
     }
+  });
+
+  /* --------------------------------------------------------- mock exams */
+
+  async function mockSource(owner, subjectIds) {
+    const blocks = [];
+    for (const sid of subjectIds.slice(0, 6)) {
+      const s = await store.get('rv_subjects', sid, owner);
+      if (!s) continue;
+      blocks.push({ type: 'text', text: `Subject: ${s.name}. ${s.description || ''}` });
+      const cards = (await store.list('rv_cards', owner)).filter((c) => c.subject_id === sid).slice(0, 40);
+      if (cards.length) blocks.push({ type: 'text', text: `Reviewer flashcards:\n${cards.map((c) => `${c.front} -> ${c.back}${c.explanation ? ' (' + c.explanation + ')' : ''}`).join('\n')}`.slice(0, 18000) });
+      const quizIds = new Set((await store.list('rv_quizzes', owner)).filter((q) => q.subject_id === sid).map((q) => q.id));
+      const quizQuestions = (await store.list('rv_questions', owner)).filter((q) => quizIds.has(q.quiz_id)).slice(0, 40);
+      if (quizQuestions.length) blocks.push({ type: 'text', text: `Practice questions and answers:\n${quizQuestions.map((q) => `${q.question} -> ${q.answer}${q.explanation ? ' (' + q.explanation + ')' : ''}`).join('\n')}`.slice(0, 18000) });
+      const reviewers = (await store.list('rv_reviewers', owner)).filter((r) => r.subject_id === sid).slice(0, 3);
+      for (const r of reviewers) {
+        const topics = (await store.list('rv_topics', owner)).filter((t) => t.reviewer_id === r.id).slice(0, 8);
+        blocks.push({ type: 'text', text: `Reviewer: ${r.title}\n${r.summary}\n${topics.map((t) => `${t.heading}: ${t.content}`).join('\n')}`.slice(0, 16000) });
+      }
+      const pdfs = (await store.list('rv_pdfs', owner)).filter((p) => p.subject_id === sid).slice(0, 2);
+      for (const p of pdfs) blocks.push({ type: 'document', uri: p.uri, mime_type: 'application/pdf' });
+    }
+    if (!blocks.length) throw { code: 'NO_SOURCE', message: 'Choose subjects that have reviewers or PDFs.' };
+    return blocks;
+  }
+
+  app.post('/api/mock/create', rateLimit, requireAuth, (req, res) => {
+    const owner = ownerOf(req);
+    const subjectIds = (Array.isArray(req.body?.subjectIds) ? req.body.subjectIds : []).map(String).slice(0, 6);
+    const count = Math.max(10, Math.min(100, Number(req.body?.count) || 20));
+    const types = (Array.isArray(req.body?.types) ? req.body.types : []).filter((t) => ['multiple_choice', 'identification', 'true_false'].includes(t));
+    const difficulty = DIFFICULTIES.includes(req.body?.difficulty) ? req.body.difficulty : 'mixed';
+    const duration = Math.max(0, Math.min(180, Number(req.body?.durationMinutes) || 0));
+    if (!subjectIds.length) return fail(res, 400, 'INVALID_REQUEST', 'Select at least one subject.');
+    startJob(req, res, 'mock_exam', {}, async (progress) => {
+      const blocks = await mockSource(owner, subjectIds);
+      const typeList = types.length ? types : ['multiple_choice'];
+      const instruction = (n) => `Create a ${difficulty} exam of EXACTLY ${n} questions from the supplied subjects. Do not stop early. Question types to use: ${typeList.join(', ')}. Return JSON exactly as {"questions":[{"subject_id":"...","type":"multiple_choice|identification|true_false","question":"...","options":["A","B","C","D"],"answer":"...","accepted_answers":["..."],"explanation":"..."}]}. For identification omit options and include accepted_answers with reasonable variations. For true_false use options ["True","False"]. Use only the supplied material. Plain text only.`;
+      let questions = [];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await progress(45 + attempt * 15, attempt ? 'retrying generation' : 'generating');
+        const { value } = await geminiJSON(ai, MODEL, [...blocks, { type: 'text', text: instruction(count) }], SYSTEM_GENERATE, 24000, mapGeminiError);
+        questions = Array.isArray(value.questions) ? value.questions : [];
+        if (questions.length >= Math.min(count, 8)) break;
+      }
+      if (questions.length < 3) throw { code: 'EMPTY_RESULT', message: 'Gemini did not produce enough questions. Try again.' };
+      const now = Date.now();
+      const exam = await store.insert('rv_exams', {
+        id: uid(), owner_key: owner, title: `${subjectIds.length > 1 ? 'Combined' : 'Subject'} mock exam`,
+        subject_ids_json: subjectIds, question_count: 0, types_json: typeList, difficulty, duration_minutes: duration, created: now,
+      });
+      let i = 0;
+      for (const q of questions.slice(0, count)) {
+        const question = str(q.question, 1200);
+        const answerRaw = q.answer || (Array.isArray(q.accepted_answers) ? q.accepted_answers[0] : '');
+        const answer = str(answerRaw, 800);
+        if (!question || !answer) continue;
+        const sid = subjectIds.includes(String(q.subject_id)) ? String(q.subject_id) : subjectIds[i % subjectIds.length];
+        const type = typeList.includes(q.type) ? q.type : typeList[0];
+        const options = type === 'identification' ? [] : arr(q.options, 6);
+        await store.insert('rv_exam_questions', {
+          id: uid(), owner_key: owner, exam_id: exam.id, subject_id: sid, type, question,
+          options_json: options, answer, accepted_answers_json: arr(q.accepted_answers, 8), explanation: str(q.explanation, 2000), position: i++,
+        });
+      }
+      await store.update('rv_exams', exam.id, owner, { question_count: i });
+      if (!i) throw { code: 'EMPTY_RESULT', message: 'No valid questions were generated. Try again.' };
+      return { examId: exam.id, count: i };
+    });
+  });
+
+  app.get('/api/mock/exams', requireAuth, async (req, res) => res.json({ exams: await store.list('rv_exams', ownerOf(req)) }));
+
+  app.get('/api/mock/exams/:id', requireAuth, async (req, res) => {
+    const owner = ownerOf(req), exam = await store.get('rv_exams', req.params.id, owner);
+    if (!exam) return fail(res, 404, 'NOT_FOUND', 'Exam not found.');
+    const questions = (await store.listAny('rv_exam_questions', 'exam_id', exam.id)).sort((a, b) => a.position - b.position);
+    res.json({ exam, questions: questions.map((q) => ({ id: q.id, subject_id: q.subject_id, type: q.type, question: q.question, options_json: q.options_json })) });
+  });
+
+  async function finaliseExam(owner, attempt, auto) {
+    if (attempt.status !== 'active') return attempt;
+    const questions = await store.listAny('rv_exam_questions', 'exam_id', attempt.exam_id);
+    const answers = (await store.listAny('rv_exam_answers', 'attempt_id', attempt.id));
+    let correct = 0, unanswered = 0;
+    for (const q of questions) {
+      const a = answers.find((x) => x.question_id === q.id);
+      const given = a?.given || '';
+      if (!given.trim()) unanswered++;
+      const ok = isCorrect(q, given);
+      if (ok) correct++;
+      if (a) await store.update('rv_exam_answers', a.id, owner, { correct: ok ? 1 : 0 });
+    }
+    const total = questions.length;
+    const submitted = await store.update('rv_exam_attempts', attempt.id, owner, {
+      score: correct, total, correct, incorrect: total - correct - unanswered, unanswered,
+      seconds: Math.max(0, Math.round((Date.now() - attempt.created) / 1000)),
+      status: 'submitted', submitted_at: Date.now(), auto: auto ? 1 : 0,
+    });
+    await store.activity(owner, 'exam', `Mock exam: ${correct}/${total} correct${auto ? ' (time expired)' : ''}`);
+    return submitted;
+  }
+
+  app.post('/api/mock/exams/:id/start', requireAuth, async (req, res) => {
+    const owner = ownerOf(req), exam = await store.get('rv_exams', req.params.id, owner);
+    if (!exam) return fail(res, 404, 'NOT_FOUND', 'Exam not found.');
+    const total = (await store.listAny('rv_exam_questions', 'exam_id', exam.id)).length;
+    const attempt = await store.insert('rv_exam_attempts', {
+      id: uid(), owner_key: owner, exam_id: exam.id,
+      deadline: exam.duration_minutes ? Date.now() + exam.duration_minutes * 60000 : 0,
+      score: 0, total, correct: 0, incorrect: 0, unanswered: total, seconds: 0, status: 'active', submitted_at: null, created: Date.now(),
+    });
+    res.json({ attempt });
+  });
+
+  app.get('/api/mock/attempts', requireAuth, async (req, res) => res.json({ attempts: await store.list('rv_exam_attempts', ownerOf(req)) }));
+
+  app.get('/api/mock/attempts/:id', requireAuth, async (req, res) => {
+    const owner = ownerOf(req);
+    let attempt = await store.get('rv_exam_attempts', req.params.id, owner);
+    if (!attempt) return fail(res, 404, 'NOT_FOUND', 'Attempt not found.');
+    if (attempt.status === 'active' && attempt.deadline && Date.now() > attempt.deadline) attempt = await finaliseExam(owner, attempt, true);
+    const answers = await store.listAny('rv_exam_answers', 'attempt_id', attempt.id);
+    const flags = await store.listAny('rv_exam_flags', 'attempt_id', attempt.id);
+    const questions = (await store.listAny('rv_exam_questions', 'exam_id', attempt.exam_id)).sort((a, b) => a.position - b.position);
+    const canReview = attempt.status !== 'active';
+    res.json({ attempt, answers, flags: flags.map((f) => f.question_id), questions: questions.map((q) => canReview ? q : { id: q.id, subject_id: q.subject_id, type: q.type, question: q.question, options_json: q.options_json }) });
+  });
+
+  app.post('/api/mock/attempts/:id/answer', requireAuth, async (req, res) => {
+    const owner = ownerOf(req);
+    let attempt = await store.get('rv_exam_attempts', req.params.id, owner);
+    if (!attempt) return fail(res, 404, 'NOT_FOUND', 'Attempt not found.');
+    if (attempt.status !== 'active' || (attempt.deadline && Date.now() > attempt.deadline)) return fail(res, 410, 'EXAM_CLOSED', 'This exam is already submitted.');
+    const qid = String(req.body?.questionId || '');
+    const q = await store.get('rv_exam_questions', qid, owner);
+    if (!q || q.exam_id !== attempt.exam_id) return fail(res, 404, 'NOT_FOUND', 'Question not found.');
+    const given = str(req.body?.value, 1000);
+    const existing = (await store.listAny('rv_exam_answers', 'attempt_id', attempt.id)).find((a) => a.question_id === qid);
+    if (existing) await store.update('rv_exam_answers', existing.id, owner, { given, correct: 0 });
+    else await store.insert('rv_exam_answers', { id: uid(), owner_key: owner, attempt_id: attempt.id, question_id: qid, given, correct: 0, created: Date.now() });
+    if (req.body?.flag === true) {
+      if (!(await store.listAny('rv_exam_flags', 'attempt_id', attempt.id)).some((f) => f.question_id === qid)) {
+        await store.insert('rv_exam_flags', { id: uid(), owner_key: owner, attempt_id: attempt.id, question_id: qid, created: Date.now() });
+      }
+    } else {
+      const f = (await store.listAny('rv_exam_flags', 'attempt_id', attempt.id)).find((x) => x.question_id === qid);
+      if (f) await store.remove('rv_exam_flags', f.id, owner);
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/mock/attempts/:id/submit', requireAuth, async (req, res) => {
+    const owner = ownerOf(req);
+    let attempt = await store.get('rv_exam_attempts', req.params.id, owner);
+    if (!attempt) return fail(res, 404, 'NOT_FOUND', 'Attempt not found.');
+    if (attempt.status !== 'active') return res.json({ attempt });
+    attempt = await finaliseExam(owner, attempt, !!(req.body?.auto && attempt.deadline && Date.now() > attempt.deadline));
+    res.json({ attempt });
+  });
+
+  app.get('/api/mock/attempts/:id/result', requireAuth, async (req, res) => {
+    const owner = ownerOf(req);
+    let attempt = await store.get('rv_exam_attempts', req.params.id, owner);
+    if (!attempt) return fail(res, 404, 'NOT_FOUND', 'Attempt not found.');
+    if (attempt.status === 'active' && attempt.deadline && Date.now() > attempt.deadline) attempt = await finaliseExam(owner, attempt, true);
+    if (attempt.status === 'active') return fail(res, 409, 'EXAM_ACTIVE', 'Submit the exam first.');
+    const answers = await store.listAny('rv_exam_answers', 'attempt_id', attempt.id);
+    const questions = await store.listAny('rv_exam_questions', 'exam_id', attempt.exam_id);
+    const subjects = await store.list('rv_subjects', owner);
+    const bySubject = {}, byType = {};
+    const items = questions.sort((a, b) => a.position - b.position).map((q) => {
+      const a = answers.find((x) => x.question_id === q.id);
+      const correct = isCorrect(q, a?.given || '');
+      const sname = subjects.find((s) => s.id === q.subject_id)?.name || 'Subject';
+      bySubject[sname] ??= { correct: 0, total: 0 }; bySubject[sname].total++; if (correct) bySubject[sname].correct++;
+      byType[q.type] ??= { correct: 0, total: 0 }; byType[q.type].total++; if (correct) byType[q.type].correct++;
+      return { question: q.question, given: a?.given || '', correct, answer: q.answer, accepted: q.accepted_answers_json, explanation: q.explanation, subject: sname, type: q.type };
+    });
+    res.json({ attempt, bySubject, byType, items });
+  });
+
+  /* ---------------------------------------------------- user messaging */
+
+  app.get('/api/users/search', requireAuth, async (req, res) => {
+    try { res.json({ users: await searchUsers(req.query.q || '', ownerOf(req)) }); }
+    catch (e) { fail(res, 500, 'SERVER_ERROR', 'Could not search users.'); }
+  });
+
+  app.get('/api/messages/contacts', requireAuth, async (req, res) => {
+    res.json({ contacts: (await store.list('rv_contacts', ownerOf(req))).sort((a, b) => (a.contact_name || '').localeCompare(b.contact_name || '')) });
+  });
+
+  async function ensureConversation(owner, peer) {
+    const existing = (await store.list('rv_conversations', owner)).find((c) => c.peer_key === peer);
+    if (existing) return existing;
+    const info = await getUserPublic(peer);
+    const thread = uid(), now = Date.now();
+    const mine = await store.insert('rv_conversations', { id: uid(), owner_key: owner, peer_key: peer, peer_name: info?.displayName || peer, thread_id: thread, last_message: '', last_at: now, unread: 0, created: now });
+    if (!(await store.list('rv_conversations', peer)).some((c) => c.thread_id === thread)) {
+      await store.insert('rv_conversations', { id: uid(), owner_key: peer, peer_key: owner, peer_name: owner, thread_id: thread, last_message: '', last_at: now, unread: 0, created: now });
+    }
+    return mine;
+  }
+
+  app.post('/api/messages/contacts', requireAuth, async (req, res) => {
+    const owner = ownerOf(req), peer = String(req.body?.username || '').trim().toLowerCase();
+    if (!peer || peer === owner) return fail(res, 400, 'INVALID_REQUEST', 'Choose another user.');
+    const info = await getUserPublic(peer);
+    if (!info) return fail(res, 404, 'NOT_FOUND', 'User not found.');
+    if (!(await store.list('rv_contacts', owner)).some((c) => c.contact_key === peer)) {
+      await store.insert('rv_contacts', { owner_key: owner, contact_key: peer, contact_name: info.displayName, created: Date.now() });
+      await store.insert('rv_contacts', { owner_key: peer, contact_key: owner, contact_name: owner, created: Date.now() });
+    }
+    const conv = await ensureConversation(owner, peer);
+    res.json({ ok: true, conversationId: conv.id });
+  });
+
+  app.post('/api/messages/requests', requireAuth, async (req, res) => {
+    const owner = ownerOf(req), peer = String(req.body?.username || '').trim().toLowerCase();
+    const info = await getUserPublic(peer);
+    if (!info || peer === owner) return fail(res, 404, 'NOT_FOUND', 'User not found.');
+    await store.insert('rv_message_requests', { id: uid(), owner_key: peer, from_key: owner, to_key: peer, status: 'pending', created: Date.now() });
+    res.json({ ok: true });
+  });
+  app.get('/api/messages/requests', requireAuth, async (req, res) => {
+    res.json({ requests: (await store.list('rv_message_requests', ownerOf(req))).filter((r) => r.status === 'pending') });
+  });
+  app.post('/api/messages/requests/:id/accept', requireAuth, async (req, res) => {
+    const owner = ownerOf(req), r = await store.get('rv_message_requests', req.params.id, owner);
+    if (!r) return fail(res, 404, 'NOT_FOUND', 'Request not found.');
+    const from = r.from_key;
+    const info = await getUserPublic(from);
+    for (const [a, b, name] of [[owner, from, info?.displayName || from], [from, owner, owner]]) {
+      if (!(await store.list('rv_contacts', a)).some((c) => c.contact_key === b)) {
+        await store.insert('rv_contacts', { owner_key: a, contact_key: b, contact_name: name, created: Date.now() });
+      }
+    }
+    await ensureConversation(owner, from);
+    await store.update('rv_message_requests', r.id, owner, { status: 'accepted' });
+    res.json({ ok: true });
+  });
+
+  app.get('/api/messages/conversations', requireAuth, async (req, res) => {
+    res.json({ conversations: (await store.list('rv_conversations', ownerOf(req))).sort((a, b) => b.last_at - a.last_at) });
+  });
+  app.get('/api/messages/unread', requireAuth, async (req, res) => {
+    const convs = await store.list('rv_conversations', ownerOf(req));
+    res.json({ unread: convs.reduce((s, c) => s + (c.unread || 0), 0) });
+  });
+
+  app.post('/api/messages/conversations', requireAuth, async (req, res) => {
+    const owner = ownerOf(req), peer = String(req.body?.peer || '').trim().toLowerCase();
+    if (!peer || peer === owner) return fail(res, 400, 'INVALID_REQUEST', 'Choose another user.');
+    const info = await getUserPublic(peer);
+    if (!info) return fail(res, 404, 'NOT_FOUND', 'User not found.');
+    res.json({ conversation: await ensureConversation(owner, peer) });
+  });
+
+  app.get('/api/messages/conversations/:id/messages', requireAuth, async (req, res) => {
+    const owner = ownerOf(req), conv = await store.get('rv_conversations', req.params.id, owner);
+    if (!conv) return fail(res, 404, 'NOT_FOUND', 'Conversation not found.');
+    const rows = (await store.listAny('rv_messages', 'conversation_id', conv.thread_id)).filter((m) => m.owner_key === owner).sort((a, b) => a.created - b.created);
+    for (const m of rows) if (!m.read) await store.update('rv_messages', m.id, owner, { read: 1 });
+    if (conv.unread) await store.update('rv_conversations', conv.id, owner, { unread: 0 });
+    res.json({ messages: rows });
+  });
+
+  app.post('/api/messages/conversations/:id/messages', rateLimit, requireAuth, async (req, res) => {
+    const owner = ownerOf(req), conv = await store.get('rv_conversations', req.params.id, owner);
+    if (!conv) return fail(res, 404, 'NOT_FOUND', 'Conversation not found.');
+    const text = str(req.body?.text, 4000);
+    if (!text) return fail(res, 400, 'INVALID_REQUEST', 'Message cannot be empty.');
+    const peer = conv.peer_key, id = uid(), now = Date.now();
+    await store.insert('rv_messages', { id: id + 's', owner_key: owner, conversation_id: conv.thread_id, sender_key: owner, receiver_key: peer, text, read: 1, created: now });
+    await store.insert('rv_messages', { id: id + 'r', owner_key: peer, conversation_id: conv.thread_id, sender_key: owner, receiver_key: peer, text, read: 0, created: now });
+    await store.update('rv_conversations', conv.id, owner, { last_message: text.slice(0, 120), last_at: now });
+    const peerConv = (await store.list('rv_conversations', peer)).find((c) => c.thread_id === conv.thread_id);
+    if (peerConv) await store.update('rv_conversations', peerConv.id, peer, { last_message: text.slice(0, 120), last_at: now, unread: (peerConv.unread || 0) + 1 });
+    res.json({ ok: true });
   });
 }
